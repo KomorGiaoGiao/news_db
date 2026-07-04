@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "fetch-tweet": {
+      "source": "ai-native-camp/camp-2",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/fetch-tweet/SKILL.md",
+      "computedHash": "e5d2c787eec48edf15279cf525c5b646a12874378cbc794d60da269c76c25655"
+    }
+  }
+}

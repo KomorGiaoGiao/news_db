@@ -1,0 +1,5 @@
+# Family Office Intel schedule examples.
+# Edit /Users/x/Desktop/资讯数据库 if your checkout moves.
+
+# Research daily brief at 07:30.
+30 7 * * * cd /Users/x/Desktop/资讯数据库 && /Users/x/Desktop/资讯数据库/scripts/run_strict_daily.sh

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["run_id", "claim_id", "article_id", "claim_type", "claim_text", "subject_entities", "source_urls", "evidence_level", "verification_status", "allowed_wording_zh", "allowed_wording_en", "review_status", "notes"],
+  "properties": {
+    "run_id": {"type": "string"},
+    "claim_id": {"type": "string"},
+    "article_id": {"type": "string"},
+    "event_id": {"type": ["string", "null"]},
+    "claim_type": {"type": "string"},
+    "claim_text": {"type": "string"},
+    "subject_entities": {"type": "array", "items": {"type": "string"}},
+    "source_urls": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "evidence_level": {"enum": ["A", "B", "C", "D", "E"]},
+    "verification_status": {"enum": ["unverified", "partially_supported", "confirmed", "contradicted"]},
+    "allowed_wording_zh": {"type": "string"},
+    "allowed_wording_en": {"type": "string"},
+    "review_status": {"const": "needs_human_review"},
+    "notes": {"type": "string"}
+    ,"quote": {"type": ["string", "null"]}
+    ,"quote_start": {"type": ["integer", "null"]}
+    ,"quote_end": {"type": ["integer", "null"]}
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,10 @@
+name: sensitive_claim_review
+description: Generate a review package for sensitive claims.
+version: 1
+steps:
+  - id: verify_claim
+    command: python tools/verify_claim.py --run-id {run_id} --db data/intel.db --claim-status needs_human_review --out data/review_queue/{date}.claim_review.md
+    outputs:
+      - data/review_queue/{date}.claim_review.md
+    required: true
+

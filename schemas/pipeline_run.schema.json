@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["run_id", "pipeline_name", "started_at", "status", "args_json"],
+  "properties": {
+    "run_id": {"type": "string"},
+    "pipeline_name": {"type": "string"},
+    "started_at": {"type": "string"},
+    "finished_at": {"type": ["string", "null"]},
+    "status": {"enum": ["running", "success", "partial_success", "failed", "cancelled"]},
+    "args_json": {"type": "string"},
+    "stats_json": {"type": ["string", "null"]},
+    "error": {"type": ["string", "null"]}
+  },
+  "additionalProperties": true
+}
+

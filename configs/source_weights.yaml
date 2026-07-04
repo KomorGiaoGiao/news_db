@@ -1,0 +1,381 @@
+source_weights:
+  sec.gov:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  gov.uk:
+    source_type: official_government
+    base_evidence_level: A
+    reliability_score: 1.0
+  justice.gov:
+    source_type: official_government
+    base_evidence_level: A
+    reliability_score: 1.0
+  finma.ch:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  fca.org.uk:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  mas.gov.sg:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  sfc.hk:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  asic.gov.au:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  hkexnews.hk:
+    source_type: official_exchange
+    base_evidence_level: A
+    reliability_score: 1.0
+  sgx.com:
+    source_type: official_exchange
+    base_evidence_level: A
+    reliability_score: 1.0
+  courtlistener.com:
+    source_type: official_legal_records
+    base_evidence_level: A
+    reliability_score: 0.98
+  justia.com:
+    source_type: legal_records_aggregator
+    base_evidence_level: B
+    reliability_score: 0.82
+  law360.com:
+    source_type: legal_news_paywalled
+    base_evidence_level: B
+    reliability_score: 0.78
+  companieshouse.gov.uk:
+    source_type: official_corporate_registry
+    base_evidence_level: A
+    reliability_score: 0.98
+  ofac.treasury.gov:
+    source_type: official_sanctions
+    base_evidence_level: A
+    reliability_score: 1.0
+  sanctionssearch.ofac.treas.gov:
+    source_type: official_sanctions
+    base_evidence_level: A
+    reliability_score: 1.0
+  search-uk-sanctions-list.service.gov.uk:
+    source_type: official_sanctions
+    base_evidence_level: A
+    reliability_score: 1.0
+  reuters.com:
+    source_type: tier1_media
+    base_evidence_level: B
+    reliability_score: 0.95
+  bloomberg.com:
+    source_type: tier1_media
+    base_evidence_level: B
+    reliability_score: 0.95
+  ft.com:
+    source_type: tier1_media
+    base_evidence_level: B
+    reliability_score: 0.9
+  wsj.com:
+    source_type: tier1_media
+    base_evidence_level: B
+    reliability_score: 0.9
+  apnews.com:
+    source_type: tier1_media
+    base_evidence_level: B
+    reliability_score: 0.9
+  eqs-news.com:
+    source_type: company_press_release_distribution
+    base_evidence_level: A
+    reliability_score: 0.86
+  globenewswire.com:
+    source_type: company_press_release_distribution
+    base_evidence_level: B
+    reliability_score: 0.8
+  prnewswire.com:
+    source_type: company_press_release_distribution
+    base_evidence_level: B
+    reliability_score: 0.8
+  businesswire.com:
+    source_type: company_press_release_distribution
+    base_evidence_level: B
+    reliability_score: 0.8
+  familywealthreport.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.86
+  wealthbriefing.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.86
+  wealthbriefingasia.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.86
+  asianprivatebanker.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.84
+  campdenwealth.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  privatebankerinternational.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  spearswms.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  famcap.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  finews.asia:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  wealthmanagement.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  privateequityinternational.com:
+    source_type: alternatives_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  familybusinessmagazine.com:
+    source_type: family_business_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  citywire.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  billionaires.africa:
+    source_type: billionaire_wealth_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  hubbis.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  familybusiness.org:
+    source_type: family_business_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  familyoffices.com:
+    source_type: family_office_community_media
+    base_evidence_level: C
+    reliability_score: 0.62
+  andsimple.co:
+    source_type: family_office_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  familyoffice.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.72
+  familyofficeassociation.us:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.68
+  swfinstitute.org:
+    source_type: institutional_investor_data
+    base_evidence_level: C
+    reliability_score: 0.7
+  actecfoundation.org:
+    source_type: trust_estate_governance
+    base_evidence_level: C
+    reliability_score: 0.68
+  bbh.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.66
+  northerntrust.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  bofa.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  ubs.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  agreusgroup.com:
+    source_type: family_office_recruitment
+    base_evidence_level: C
+    reliability_score: 0.64
+  linkedin.com:
+    source_type: professional_network_signal
+    base_evidence_level: E
+    reliability_score: 0.45
+  philanthropy.com:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  philanthropynewsdigest.org:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  insidephilanthropy.com:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: C
+    reliability_score: 0.7
+  foundationcenter.org:
+    source_type: philanthropy_foundation_data
+    base_evidence_level: B
+    reliability_score: 0.74
+  conference-board.org:
+    source_type: conference_agenda_signal
+    base_evidence_level: C
+    reliability_score: 0.62
+  familyofficenetworks.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.64
+  modus.news:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.84
+  fintrx.com:
+    source_type: family_office_data_provider
+    base_evidence_level: C
+    reliability_score: 0.74
+  gpfo.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.72
+  familyofficeinsider.substack.com:
+    source_type: family_office_newsletter
+    base_evidence_level: C
+    reliability_score: 0.68
+  canadianfamilyoffices.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  thenew.money:
+    source_type: family_office_investment_media
+    base_evidence_level: C
+    reliability_score: 0.7
+  marketbeat.com:
+    source_type: public_market_holdings_alerts
+    base_evidence_level: C
+    reliability_score: 0.68
+  altgoesmainstream.substack.com:
+    source_type: alternatives_newsletter
+    base_evidence_level: C
+    reliability_score: 0.68
+  altss.com:
+    source_type: family_office_lp_intelligence
+    base_evidence_level: C
+    reliability_score: 0.66
+  newprivatemarkets.com:
+    source_type: alternatives_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  barrons.com:
+    source_type: wealth_management_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  thinkadvisor.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  investmentnews.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  jdsupra.com:
+    source_type: legal_professional_services_aggregator
+    base_evidence_level: C
+    reliability_score: 0.66
+  lexology.com:
+    source_type: legal_professional_services_aggregator
+    base_evidence_level: C
+    reliability_score: 0.66
+  mondaq.com:
+    source_type: legal_professional_services_aggregator
+    base_evidence_level: C
+    reliability_score: 0.64
+  international-adviser.com:
+    source_type: cross_border_wealth_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  step.org:
+    source_type: trust_estate_governance
+    base_evidence_level: B
+    reliability_score: 0.78
+  withersworldwide.com:
+    source_type: legal_tax_private_client
+    base_evidence_level: C
+    reliability_score: 0.7
+  forsters.co.uk:
+    source_type: legal_tax_private_client
+    base_evidence_level: C
+    reliability_score: 0.7
+  bakermckenzie.com:
+    source_type: legal_tax_private_client
+    base_evidence_level: C
+    reliability_score: 0.72
+  daypitney.com:
+    source_type: legal_tax_private_client
+    base_evidence_level: C
+    reliability_score: 0.68
+  ocorian.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.7
+  iqeq.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.7
+  jtcgroup.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.68
+  vistra.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.68
+  tmf-group.com:
+    source_type: corporate_services
+    base_evidence_level: C
+    reliability_score: 0.68
+  adgm.com:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.92
+  difc.ae:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.92
+  zawya.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  theedgemalaysia.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  businesstimes.com.sg:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  scmp.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  vccircle.com:
+    source_type: india_private_capital_media
+    base_evidence_level: B
+    reliability_score: 0.78
+default:
+  source_type: unknown
+  base_evidence_level: D
+  reliability_score: 0.4

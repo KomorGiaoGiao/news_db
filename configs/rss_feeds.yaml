@@ -1,0 +1,23 @@
+feeds:
+  google_news:
+    description: Google News RSS topic queries for broad public discovery.
+    urls:
+      - https://news.google.com/rss/search?q=%22family%20office%22%20OR%20%22single%20family%20office%22%20OR%20%22multi-family%20office%22&hl=en-US&gl=US&ceid=US:en
+      - https://news.google.com/rss/search?q=%22private%20wealth%22%20%22family%20office%22&hl=en-US&gl=US&ceid=US:en
+      - https://news.google.com/rss/search?q=%22family%20business%22%20succession%20OR%20%22inheritance%20dispute%22&hl=en-US&gl=US&ceid=US:en
+      - https://news.google.com/rss/search?q=%22family%20office%22%20lawsuit%20OR%20%22billionaire%20family%22%20lawsuit&hl=en-US&gl=US&ceid=US:en
+
+  private_wealth_verticals:
+    description: Public RSS feeds from private wealth and family-office-adjacent vertical media.
+    urls:
+      - https://www.privatebankerinternational.com/feed/
+      - https://spearswms.com/feed/
+      - https://www.famcap.com/feed/
+      - https://www.finews.asia/?format=feed&type=rss
+      - https://www.wealthmanagement.com/rss.xml
+
+  alternatives_and_family_business:
+    description: Public RSS feeds for allocation, alternatives, and family-business governance context.
+    urls:
+      - https://www.privateequityinternational.com/feed/
+      - https://familybusinessmagazine.com/feed/

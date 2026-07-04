@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+
+# Local agent/runtime state.
+.agents/
+.firstcoder/
+
+# Runtime data, generated reports, search results, run logs, and local delivery artifacts.
+data/
+tmp/
+logs/
+
+# Local caches and OS/editor noise.
+.DS_Store
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/

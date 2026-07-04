@@ -1,0 +1,16 @@
+daily_sections:
+  - Run Summary
+  - High Confidence Events
+  - Medium Confidence / Needs Review
+  - Sensitive Claims Queue
+  - New Entities
+  - Source Failures
+  - Suggested Follow-ups
+weekly_sections:
+  - Weekly Summary
+  - High Confidence Events
+  - Risk and Litigation Watch
+  - Sensitive Claims Queue
+  - Entity Developments
+  - Follow-ups
+

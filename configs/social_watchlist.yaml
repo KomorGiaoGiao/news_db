@@ -1,0 +1,422 @@
+watchlists:
+  x_family_office_core:
+    description: 家族办公室和私人财富圈的高信号 X/Twitter 账号，默认只作为 social_signal 线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: MrFamilyOffice
+        name: Mr Family Office
+        category: family_office_commentary
+        priority: high
+        use_for:
+          - weekly_story_discovery
+          - family_office_discussion
+        notes: Family office newsletter/commentary account; useful for lead discovery, not hard evidence.
+      - handle: WealthBriefing
+        name: WealthBriefing
+        category: vertical_media
+        priority: high
+        use_for:
+          - private_wealth_news
+          - personnel_moves
+          - family_office_news
+      - handle: asianpvtbanker
+        name: Asian Private Banker
+        category: vertical_media
+        priority: high
+        use_for:
+          - asia_private_banking
+          - personnel_moves
+          - wealth_management_news
+      - handle: CampdenWealth
+        name: Campden Wealth
+        category: vertical_media
+        priority: high
+        use_for:
+          - family_office_reports
+          - family_business_governance
+          - succession
+      - handle: BankerNews
+        name: Private Banker International
+        category: vertical_media
+        priority: high
+        use_for:
+          - private_banking_news
+          - wealth_platform_deals
+          - regulatory_risk
+      - handle: GPFOffices
+        name: GPFO
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - uk_family_office_discussion
+      - handle: CampdenFC
+        name: Campden Family Connect
+        category: family_business_network
+        priority: medium
+        use_for:
+          - india_family_business
+          - family_office_events
+      - handle: FINTRX
+        name: FINTRX
+        category: family_office_data_provider
+        priority: medium
+        use_for:
+          - family_office_data
+          - private_wealth_landscape
+      - handle: MasttroUS
+        name: Masttro
+        category: wealthtech_family_office
+        priority: medium
+        use_for:
+          - family_office_technology
+          - wealthtech_signal
+      - handle: WrenMFO
+        name: Wren Investment Office
+        category: multi_family_office
+        priority: medium
+        use_for:
+          - multi_family_office_signal
+      - handle: ourfamoffice
+        name: Our Family Office
+        category: multi_family_office
+        priority: medium
+        use_for:
+          - multi_family_office_signal
+      - handle: FOXexchange
+        name: Family Office Exchange
+        category: family_office_network
+        priority: high
+        use_for:
+          - family_office_governance
+          - family_office_network_signal
+      - handle: andsimpleco
+        name: Simple
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_operations
+          - family_office_technology
+      - handle: future_office
+        name: Family Office News
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_news
+          - family_office_discussion
+      - handle: familyoffice
+        name: Family Office Association
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_network_signal
+          - family_office_events
+      - handle: FamilyBizMag
+        name: Family Business Magazine
+        category: family_business_vertical
+        priority: medium
+        use_for:
+          - family_business_governance
+          - succession
+      - handle: davidtbowen
+        name: David T Bowen
+        category: family_business_editor
+        priority: medium
+        use_for:
+          - family_business_news
+          - succession
+      - handle: RafflesFO
+        name: Raffles Family Office
+        category: multi_family_office
+        priority: medium
+        use_for:
+          - asia_family_office_signal
+          - multi_family_office_signal
+      - handle: agreusgroup
+        name: Agreus Group
+        category: family_office_recruitment
+        priority: medium
+        use_for:
+          - family_office_hiring
+          - compensation_signal
+      - handle: Ocorian
+        name: Ocorian
+        category: trust_fiduciary_services
+        priority: medium
+        use_for:
+          - trust_services
+          - wealth_structure_signal
+      - handle: IQEQ_Group
+        name: IQ-EQ
+        category: trust_fiduciary_services
+        priority: medium
+        use_for:
+          - trust_services
+          - wealth_structure_signal
+      - handle: ModusNewsletter
+        name: Modus News
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_news
+          - family_office_software
+          - investment_signal
+        notes: Useful for family-office operator, technology and principal-investor news leads.
+      - handle: FamCapital
+        name: Family Capital
+        category: family_business_media
+        priority: high
+        use_for:
+          - family_business_news
+          - billionaire_family_signal
+          - succession
+      - handle: Mike_Thrasher
+        name: Mike Thrasher
+        category: family_office_editor
+        priority: medium
+        use_for:
+          - family_office_news
+          - family_office_discussion
+        notes: Person-level signal for Modus-related leads; corroborate before use.
+      - handle: vccircle
+        name: VCCircle
+        category: india_private_capital_media
+        priority: medium
+        use_for:
+          - india_family_office
+          - private_capital
+          - family_business_network
+      - handle: PwC_IN
+        name: PwC India
+        category: professional_services
+        priority: low
+        use_for:
+          - india_family_business
+          - succession_governance
+          - family_office_reports
+
+  x_private_banks_and_service_providers:
+    description: 私人银行、信托、行政和服务商账号；用于发现报告、任命、监管和产品线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: UBP_Group
+        name: UBP
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_banking_signal
+          - awards_reports
+      - handle: StanChart
+        name: Standard Chartered
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_banking_signal
+          - family_office_reports
+      - handle: Citi
+        name: Citi
+        category: private_bank
+        priority: medium
+        use_for:
+          - family_office_reports
+          - institutional_commentary
+      - handle: jtcgroup
+        name: JTC Group
+        category: trust_fiduciary_services
+        priority: medium
+        use_for:
+          - trust_services
+          - private_office_awards
+      - handle: TMFGroup
+        name: TMF Group
+        category: corporate_services
+        priority: medium
+        use_for:
+          - governance_reports
+          - cross_border_structuring
+      - handle: NorthernTrust
+        name: Northern Trust
+        category: private_bank
+        priority: medium
+        use_for:
+          - family_office_reports
+          - private_wealth_signal
+      - handle: UBS
+        name: UBS
+        category: private_bank
+        priority: medium
+        use_for:
+          - family_office_reports
+          - private_wealth_signal
+      - handle: jpmorgan
+        name: J.P. Morgan
+        category: private_bank
+        priority: medium
+        use_for:
+          - family_office_reports
+          - private_wealth_signal
+      - handle: BofAPrivateBank
+        name: Bank of America Private Bank
+        category: private_bank
+        priority: medium
+        use_for:
+          - family_office_reports
+          - private_wealth_signal
+      - handle: PictetGroup
+        name: Pictet Group
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_banking_signal
+          - wealth_management_news
+
+  x_people_watchlist:
+    description: 人物账号用于发现观点、事件线索和人脉关系；默认不能作为事实来源。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: lowenhaupt1
+        name: Charles Lowenhaupt
+        category: family_wealth_advisor
+        priority: medium
+        use_for:
+          - family_wealth_governance
+          - succession_commentary
+      - handle: theamitpatni
+        name: Amit Patni
+        category: family_office_principal
+        priority: medium
+        use_for:
+          - india_family_office
+          - family_business_network
+      - handle: ian_sosso
+        name: Ian Sosso
+        category: family_office_investor
+        priority: medium
+        use_for:
+          - family_office_investing
+          - summit_network_signal
+      - handle: ashercfo
+        name: Asher Noor
+        category: family_office_principal
+        priority: low
+        use_for:
+          - family_office_commentary
+      - handle: ronald_diamond
+        name: Ronald Diamond
+        category: family_office_principal
+        priority: medium
+        use_for:
+          - family_office_commentary
+          - family_office_investing
+      - handle: AngeloRobles_
+        name: Angelo Robles
+        category: family_office_advisor
+        priority: medium
+        use_for:
+          - family_office_commentary
+          - family_office_network_signal
+
+  linkedin_family_office_core:
+    description: LinkedIn 机构页用于发现家办新闻、报告、活动和任命线索；默认只作为 social_signal。
+    platform: linkedin
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: company/modus-news
+        name: Modus News
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_news
+          - family_office_technology
+          - investment_signal
+      - handle: company/fintrx
+        name: FINTRX
+        category: family_office_data_provider
+        priority: high
+        use_for:
+          - family_office_data
+          - private_wealth_landscape
+      - handle: company/family-office-exchange
+        name: Family Office Exchange
+        category: family_office_network
+        priority: high
+        use_for:
+          - family_office_governance
+          - family_office_network_signal
+      - handle: company/mr-family-office
+        name: Mr Family Office
+        category: family_office_commentary
+        priority: high
+        use_for:
+          - family_office_discussion
+          - newsletter_signal
+      - handle: company/gpfo
+        name: GPFO
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - uk_family_office_discussion
+      - handle: company/masttro
+        name: Masttro
+        category: wealthtech_family_office
+        priority: medium
+        use_for:
+          - family_office_technology
+          - wealthtech_signal
+      - handle: company/andsimpleco
+        name: Simple
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_operations
+          - family_office_technology
+      - handle: company/altss
+        name: Altss
+        category: family_office_lp_intelligence
+        priority: medium
+        use_for:
+          - family_office_migration
+          - lp_intelligence
+          - private_markets
+      - handle: company/familyofficeaccess
+        name: Family Office Access
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - family_office_network_signal
+      - handle: company/the-family-office-networks
+        name: Family Office Networks
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - family_office_network_signal
+      - handle: company/familyoffices
+        name: FamilyOffices.com
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_discussion
+          - family_office_network_signal
+
+collection_rules:
+  default_collection_mode: url_or_account_polling
+  free_first:
+    - use_fxtwitter_for_known_tweet_urls
+    - use_search_engine_site_x_queries_for_discovery
+    - use_x_account_watchlist_for_account_polling
+  not_main_evidence:
+    - x_posts
+    - reposts
+    - replies
+    - profile_bios
+  promotion_rule: Social signals can only enter a daily brief after corroboration by official filings, regulator/court records, company announcements, or high-trust media.

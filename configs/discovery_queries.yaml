@@ -1,0 +1,324 @@
+query_sets:
+  batch0_family_capital_ecosystem_en:
+    description: 研究员式日报的 batch0 开放发现入口。目标是先打开“家族资本生态”，不能只从 family office 字面词开局；后续再按家办相关性、日期和证据强度筛选。
+    queries:
+      - '"family office" "{date}"'
+      - '"family offices" "{date}"'
+      - '"single family office" "{date}"'
+      - '"multi-family office" "{date}"'
+      - '"private wealth" "{date}" "family office"'
+      - '"UHNW" "{date}" "family office"'
+      - '"billionaire family" "{date}"'
+      - '"tycoon family" "{date}"'
+      - '"business family" "{date}"'
+      - '"family business" "{date}"'
+      - '"family-controlled company" "{date}"'
+      - '"founding family" "{date}"'
+      - '"family holding company" "{date}"'
+      - '"billionaire heir" "{date}"'
+      - '"billionaire heiress" "{date}"'
+      - '"succession" "{date}" "family business"'
+      - '"founder steps down" "{date}" "family business"'
+      - '"next generation" "{date}" "family business"'
+      - '"inheritance dispute" "{date}"'
+      - '"estate dispute" "{date}" "family"'
+      - '"family feud" "{date}" "billionaire"'
+      - '"family trust dispute" "{date}"'
+      - '"trust dispute" "{date}" "wealthy family"'
+      - '"billionaire family" scandal "{date}"'
+      - '"tycoon family" scandal "{date}"'
+      - '"billionaire heir" allegation "{date}"'
+      - '"family business" lawsuit "{date}"'
+      - '"family-controlled company" corruption "{date}"'
+      - '"political dynasty" corruption "{date}"'
+      - '"wealthy family" lawsuit "{date}"'
+      - '"heir" lawsuit "{date}" "family business"'
+      - '"founding family" sells stake "{date}"'
+      - '"billionaire family" sells stake "{date}"'
+      - '"family-controlled company" acquisition "{date}"'
+      - '"family-controlled company" privatization "{date}"'
+      - '"family trust" restructuring "{date}"'
+      - '"family foundation" grant "{date}"'
+      - '"family foundation" governance "{date}"'
+      - '"billionaire family" Asia "{date}"'
+      - '"tycoon family" Asia "{date}"'
+      - '"business family" Europe "{date}"'
+      - '"business family" Middle East "{date}"'
+      - '"business family" Latin America "{date}"'
+      - '"family-controlled company" Africa "{date}"'
+
+  date_anchor_en:
+    description: 指定日期锚定查询，用于确认当天发布或发生的家办资讯。
+    queries:
+      - '"family office" "{date}"'
+      - '"family offices" "{date}"'
+      - '"single family office" "{date}"'
+      - '"multi-family office" "{date}"'
+      - '"billionaire family" "{date}"'
+      - '"tycoon family" "{date}"'
+      - '"business family" "{date}"'
+      - '"family-controlled company" "{date}"'
+
+  vertical_sources_en:
+    description: 家办与私人财富垂直媒体定向查询。
+    queries:
+      - 'site:familywealthreport.com "{date}" "family office"'
+      - 'site:wealthbriefing.com "{date}" "family office"'
+      - 'site:wealthbriefingasia.com "{date}" "family office"'
+      - 'site:asianprivatebanker.com "{date}" "family office"'
+      - 'site:campdenwealth.com "{date}" "family office"'
+      - 'site:privatebankerinternational.com "{date}" "family office"'
+      - 'site:famcap.com "{date}" "family office"'
+      - 'site:spearswms.com "{date}" "family office"'
+      - 'site:finews.asia "{date}" "family office"'
+      - 'site:hubbis.com "{date}" "family office"'
+      - 'site:wealthmanagement.com "{date}" "family office"'
+
+  vertical_source_sweep_en:
+    description: 先按日期扫垂直源当天发布内容，再分类筛选；不要求 query 内含 family office。
+    queries:
+      - 'site:familywealthreport.com "{date}"'
+      - 'site:wealthbriefing.com "{date}"'
+      - 'site:wealthbriefingasia.com "{date}"'
+      - 'site:asianprivatebanker.com "{date}"'
+      - 'site:campdenwealth.com "{date}"'
+      - 'site:privatebankerinternational.com "{date}"'
+      - 'site:famcap.com "{date}"'
+      - 'site:spearswms.com "{date}"'
+      - 'site:finews.asia "{date}"'
+      - 'site:hubbis.com "{date}"'
+      - 'site:wealthmanagement.com "{date}"'
+      - 'site:citywire.com "{date}" "family office"'
+      - 'site:billionaires.africa "{date}"'
+      - 'site:familybusiness.org "{date}"'
+      - 'site:familyoffices.com "{date}"'
+
+  family_business_verticals_en:
+    description: 家族企业、传承和治理垂直源定向查询。
+    queries:
+      - 'site:familybusinessmagazine.com "{date}" succession'
+      - 'site:familybusinessmagazine.com "{date}" "family business"'
+      - 'site:familybusiness.org "{date}" succession'
+      - 'site:familybusiness.org "{date}" governance'
+      - 'site:famcap.com "{date}" succession'
+      - 'site:famcap.com "{date}" "family business"'
+
+  allocation_verticals_en:
+    description: 家办资产配置、另类投资和财富管理垂直源定向查询。
+    queries:
+      - 'site:privateequityinternational.com "{date}" "family office"'
+      - 'site:wealthmanagement.com "{date}" "private wealth"'
+      - 'site:finews.asia "{date}" "private banking"'
+      - 'site:spearswms.com "{date}" "wealth management"'
+
+  press_release_sources_en:
+    description: 公司公告和新闻稿分发源，用于发现家族企业董事会变动、传承、收购、控股变化和官方任命信息。
+    queries:
+      - 'site:eqs-news.com "{date}" "family"'
+      - 'site:eqs-news.com "{date}" "supervisory board"'
+      - 'site:globenewswire.com "{date}" "family office"'
+      - 'site:globenewswire.com "{date}" "family-controlled"'
+      - 'site:prnewswire.com "{date}" "family office"'
+      - 'site:prnewswire.com "{date}" "family business"'
+      - 'site:businesswire.com "{date}" "family office"'
+      - 'site:businesswire.com "{date}" "succession" "family"'
+
+  legal_sources_en:
+    description: 法律、法院和案件摘要源，用于发现诉讼、继承争议、信托争议和监管风险线索。
+    queries:
+      - 'site:courtlistener.com "{date}" "family office"'
+      - 'site:courtlistener.com "{date}" "trust" "family"'
+      - 'site:justia.com "{date}" "family office" lawsuit'
+      - 'site:justia.com "{date}" "family trust" dispute'
+      - 'site:law360.com "{date}" "family office"'
+      - 'site:law360.com "{date}" "billionaire family"'
+
+  philanthropy_foundation_sources_en:
+    description: 家族基金会、慈善捐赠和影响力资本线索源。
+    queries:
+      - 'site:philanthropy.com "{date}" "family foundation"'
+      - 'site:philanthropy.com "{date}" billionaire'
+      - 'site:philanthropynewsdigest.org "{date}" "family foundation"'
+      - 'site:insidephilanthropy.com "{date}" "family foundation"'
+      - 'site:foundationcenter.org "{date}" "family foundation"'
+      - '"family foundation" university gift "{date}"'
+      - '"family foundation" hospital gift "{date}"'
+      - '"billionaire" foundation donation "{date}"'
+
+  conference_agenda_sources_en:
+    description: 会议 agenda、speaker update 和家办生态活动线索；只能作为线索，需追证人物和机构。
+    queries:
+      - 'site:conference-board.org "{date}" "family office"'
+      - 'site:familyofficenetworks.com "{date}" "family office"'
+      - '"family office" "speaker" "{date}"'
+      - '"family office" "agenda" "{date}"'
+      - '"family office" conference "{date}" succession'
+
+  linkedin_people_moves_en:
+    description: LinkedIn 人员变动线索；只能作为 E 级线索，必须追证公司公告或可信媒体。
+    queries:
+      - 'site:linkedin.com/posts "{date}" "family office" appointment'
+      - 'site:linkedin.com/posts "{date}" "multi-family office"'
+      - 'site:linkedin.com/posts "{date}" "private banker" "family office"'
+      - 'site:linkedin.com/in "{date}" "family office" "joined"'
+
+  personnel_en:
+    description: 家办、高净值团队和私人银行人员变动查询。
+    queries:
+      - family office appointment
+      - family office hires
+      - family office joins
+      - family office CIO
+      - family office CEO
+      - multi-family office private banker
+      - private banker joins family office
+      - relationship manager joins family office
+
+  succession_governance_en:
+    description: 家族企业传承、治理和创始人退出查询。
+    queries:
+      - family office succession
+      - family business succession
+      - billionaire family succession
+      - founder steps down family business
+      - next generation family business
+      - family governance family office
+      - inheritance dispute billionaire family
+
+  family_dispute_inheritance_en:
+    description: 家族内斗、继承纠纷、遗产和信托争议查询。
+    queries:
+      - billionaire family inheritance dispute
+      - family trust dispute
+      - family estate dispute
+      - will dispute billionaire family
+      - probate dispute wealthy family
+      - family business succession dispute
+      - family office inheritance dispute
+
+  structure_en:
+    description: 家办结构变化、迁址、分拆、合并和平台化查询。
+    queries:
+      - family office launch
+      - family office closure
+      - family office relocation
+      - family office opens office
+      - family office split
+      - family office carve out
+      - multi-family office acquisition
+      - family office platform
+
+  risk_en:
+    description: 诉讼、监管、丑闻和声誉风险查询。必须覆盖家办字面词之外的富豪家族、商业家族、继承人、政治家族和家族企业风险表达。
+    queries:
+      - family office lawsuit
+      - family office fraud
+      - family office regulatory investigation
+      - billionaire family lawsuit
+      - family business lawsuit succession
+      - family wealth scandal
+      - family office sanction
+      - family office reputation scandal
+      - billionaire family scandal
+      - tycoon family scandal
+      - business family scandal
+      - billionaire heir allegation
+      - wealthy family lawsuit
+      - family feud billionaire
+      - political dynasty corruption
+      - family-controlled company corruption
+      - family business bribery allegation
+      - family office money laundering
+      - family office bribery allegation
+      - 'site:courtlistener.com "{date}" family'
+      - 'site:ofac.treasury.gov "{date}" sanctions'
+      - 'site:search-uk-sanctions-list.service.gov.uk "{date}" sanctions'
+
+  trust_estate_structure_en:
+    description: 家族信托、基金会、遗产规划和财富结构查询。
+    queries:
+      - family trust restructuring
+      - family office estate planning
+      - family foundation governance
+      - family office foundation
+      - wealth structure family office
+      - holding company restructuring family
+      - succession vehicle family business
+      - 'site:companieshouse.gov.uk "{date}" filing'
+
+  ownership_control_en:
+    description: 家族企业持股、控制权、出售资产和私有化查询。
+    queries:
+      - founder family sells stake
+      - family-controlled company share sale
+      - billionaire family reduces holding
+      - family business control change
+      - family-controlled company privatization
+      - family-controlled company delisting
+      - succession linked share sale
+      - 'site:hkexnews.hk "{date}" director'
+      - 'site:hkexnews.hk "{date}" substantial shareholder'
+      - 'site:sgx.com "{date}" director'
+      - 'site:sgx.com "{date}" acquisition'
+
+  allocation_en:
+    description: 家办投资配置、另类资产和市场行为查询。
+    queries:
+      - family office asset allocation
+      - family office private equity
+      - family office venture capital
+      - family office real estate investment
+      - family office alternative investments
+
+  broad_zh:
+    description: 中文广域发现查询。
+    queries:
+      - 家族办公室 人事 任命
+      - 家办 投资
+      - 富豪家族 诉讼
+      - 家族信托 纠纷
+      - 家族企业 控股 变动
+      - 豪门 继承 纠纷
+      - 富豪家族 丑闻
+      - 富豪家族 争产
+      - 家族企业 控制权 变动
+      - 家族基金会 治理
+      - 家族办公室 洗钱 指控
+
+  broad_en:
+    description: 兼容旧 pipeline 的英文广域查询，优先使用更具体的家办情报方向。
+    queries:
+      - billionaire family scandal
+      - tycoon family scandal
+      - business family lawsuit
+      - family-controlled company corruption
+      - family office appointment
+      - family office succession
+      - family office regulatory investigation
+      - multi-family office acquisition
+      - billionaire family lawsuit
+      - family business succession
+
+  research_brief_default:
+    description: 研究员式简报默认查询集合。默认应代表 batch0 family capital ecosystem，不得只覆盖 family office 字面词。
+    queries:
+      - billionaire family scandal
+      - tycoon family scandal
+      - business family scandal
+      - billionaire heir allegation
+      - family feud billionaire
+      - political dynasty corruption
+      - family-controlled company corruption
+      - family-controlled company acquisition
+      - billionaire family sells stake
+      - founding family sells stake
+      - family office appointment
+      - family office succession
+      - family office regulatory investigation
+      - multi-family office private banker
+      - family business succession
+      - billionaire family lawsuit
+      - billionaire family inheritance dispute
+      - family trust dispute
+      - founder family sells stake
+      - family office reputation scandal

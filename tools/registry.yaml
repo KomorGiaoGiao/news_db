@@ -1,0 +1,131 @@
+tools:
+  - name: source-sweep
+    command: python -m tools.foi source-sweep
+    purpose: 按配置源逐个生成日期定向 source sweep query，并把 manual/open web 结果规范化为 raw search_results JSONL；这是保底覆盖工具，不是全网搜索器。
+    inputs: [date_text, source_weights.yaml, optional_manual_results.jsonl]
+    outputs: [data/raw/search_results/*.source_sweep.jsonl, data/run_logs/*.run_log.md, data/run_logs/*.attempts.jsonl]
+    scope: research_daily
+    guardrails:
+      - source pool 是优先级清单，不是围栏；配置外高质量来源可通过 manual_results 导入，但必须标记 boundary。
+      - 默认覆盖 source_weights.yaml 全量配置源；只有用户明确要求窄扫时才使用 --vertical-only。
+      - 研究员式简报不能从 source-sweep 开局并停在那里；应先做分类开放发现，再用 source-sweep 兜底覆盖。
+      - 必须另有开放 web/分类 query/实体追踪等配置外发现记录。
+      - source-sweep 负责覆盖检查和规范化，不负责绕过付费墙或自动抓取不可访问页面。
+      - 没有 manual_results 时也应生成 query 清单和 run_log，供 agent 按源逐个搜索。
+      - attempts JSONL 是机器可读覆盖证明；每个配置源必须有 attempted/status/result_count/adopted_count/excluded_count/failure_reason。
+      - 新闻稿、法律摘要、会议 agenda、LinkedIn、基金会数据库等新来源只扩大线索面；是否进主文仍由日期、事件具体性、证据等级和二跳追证决定。
+
+  - name: search-news
+    command: python -m tools.search_news
+    purpose: 按 query set 搜索公开新闻，生成 raw search_results JSONL；这是发现工具，不是来源边界。
+    inputs: [query_set, date]
+    outputs: [data/raw/search_results/*.jsonl]
+    scope: research_daily
+    guardrails:
+      - 默认只使用 RSS/source sweep/manual web search；开放 web 由 agent 执行并落 JSONL。
+      - 如果搜索源失败，不得阻断整份日报；改用 RSS、manual web search 或垂直源定向搜索。
+      - 每个 query 的结果数、失败原因和采用/剔除摘要必须写入 data/run_logs/<run_id>.run_log.md。
+      - LinkedIn、会议 agenda、基金会公告和新闻稿分发源发现的内容，必须继续追官方、公司、法院/监管或可信媒体来源。
+
+  - name: resolve-attempts
+    command: python -m tools.foi resolve-attempts
+    purpose: 把 source-sweep 的 pending attempts 与 agent 手工/live search 后的状态 JSONL 合并，生成机器可查的最终覆盖状态。
+    inputs: [data/run_logs/*.attempts.jsonl, data/run_logs/*.attempt_resolutions.jsonl]
+    outputs: [data/run_logs/*.resolved_attempts.jsonl]
+    scope: research_daily
+    guardrails:
+      - 允许状态只有 success_relevant、success_no_relevant、failed、blocked_paywall、not_machine_readable、pending_manual_search。
+      - 正式日报交付前不得留下未解释的 pending_manual_search。
+      - result_count 不可机器读取时，用 not_machine_readable，并在 failure_reason 或 notes 写清原因。
+      - success_relevant 必须能追到 adopted URL 或后续 raw search_results 记录。
+
+  - name: social-watchlist
+    command: python -m tools.foi social-watchlist
+    purpose: 列出 X/Twitter 等社交信号 watchlist 账号，用于账号轮询、URL 发现和线索补漏。
+    inputs: [configs/social_watchlist.yaml]
+    outputs: [watchlist account rows]
+    scope: social_signal
+    guardrails:
+      - watchlist 账号只提供线索，不代表可信事实来源。
+      - 研究员式日报必须把 watchlist 输出转成 Codex live search 的 site:x.com/<handle> query，并记录结果数和采用/剔除理由。
+      - 对有价值的 X 线索必须继续搜索官方、公司公告、法院/监管或可信媒体；未补证线索只能留在 social_signal/run_log，不得进入主文。
+      - 人物账号、转推、回复和简介默认不能直接进入日报主文。
+      - 账号变更频繁，运行前应允许人工增删和复核。
+
+  - name: research-candidates
+    command: python -m tools.foi research-candidates
+    purpose: 把 search_results JSONL 转成研究日报候选。
+    inputs: [search_results.jsonl, date]
+    outputs: [data/processed/research_briefs/*.candidates.jsonl]
+    scope: research_daily
+
+  - name: validate-dates
+    command: python -m tools.foi validate-dates
+    purpose: 校验候选是否符合指定日期，并标出主文准入资格。
+    inputs: [candidates.jsonl, date]
+    outputs: [data/processed/research_briefs/*.validated_candidates.jsonl]
+    scope: research_daily
+    guardrails:
+      - URL 日期只能作为弱证据；不能单独使候选进入主文。
+      - 主文只能使用 event_date 或 published_date 命中目标日期的候选。
+      - 日期校验通过不等于新闻价值通过；仍需做相关性和具体事件筛选。
+
+  - name: normalize-items
+    command: python -m tools.foi normalize-items
+    purpose: 把 gated candidates 转成事件级结构化 research_items。
+    inputs: [gated_candidates.jsonl]
+    outputs: [data/processed/research_items/*.items.jsonl]
+    scope: research_daily
+
+  - name: editorial-gate
+    command: python -m tools.foi editorial-gate
+    purpose: 在日期校验后应用编辑硬门，区分“日期合格”和“主文合格”。
+    inputs: [validated_candidates.jsonl]
+    outputs: [data/processed/research_briefs/*.gated_candidates.jsonl]
+    scope: research_daily
+    guardrails:
+      - 日期合格不等于主文合格；必须再筛具体事件、强相关、非列表/非活动/非观点/非营销。
+      - 输出应保留 date_eligible_for_daily_main，并覆盖 eligible_for_daily_main 为最终主文资格。
+      - report、items、DB 必须使用 gated candidates，不能直接使用 validated candidates。
+
+  - name: check-brief-quality
+    command: python -m tools.foi check-brief-quality
+    purpose: 交付前检查低产出日报和候选二跳追证，防止 agent 主文太少或只有单一来源就直接 PASS。
+    inputs: [data/processed/research_briefs/*.gated_candidates.jsonl, data/run_logs/*.run_log.md]
+    outputs: [data/run_logs/*.quality_check.json]
+    scope: research_daily
+    guardrails:
+      - 低产出日报必须触发追加搜索，而不是直接解释“当天信息少”。
+      - 主文少于阈值时，run_log 必须包含 risk_litigation_booster、people_moves_booster、succession_governance_booster、unconfigured_open_web_booster、social_linkedin_booster 中的追加批次记录。
+      - 每条主文候选必须有 follow_up_queries 或 second_hop_queries，并记录 corroboration_status。
+      - check-brief-quality 返回 REVISE 时不得交付日报，必须补搜、补证或明确降级候选后重跑。
+
+  - name: write-items
+    command: python -m tools.foi write-items
+    purpose: 把 research_items JSONL 写入 intel.db 的 research_items 表。
+    inputs: [research_items.jsonl, intel.db]
+    outputs: [intel.db.research_items]
+    scope: research_daily
+
+  - name: research-brief
+    command: python -m tools.foi research-brief
+    purpose: 从 gated candidates 渲染中文研究员式日报。
+    inputs: [validated_candidates.jsonl, date]
+    outputs: [data/reports/daily/*.md]
+    scope: research_daily
+    guardrails:
+      - report 输入应使用 gated candidates。
+      - 英文候选正文不得直接进入报告；agent 应按 skills/cn-humanizer.md 翻译模式补 what_happened_zh / why_it_matters_zh。
+      - renderer 优先使用 *_zh 字段；缺少自然中文时只给出中文质量门提示，不替 agent 硬翻译。
+
+  - name: run-strict-daily
+    command: python -m tools.foi run strict-daily
+    purpose: 兼容性快速编排候选、日期校验、编辑硬门、结构化、入库和中文日报；不替代研究员式日报的开放发现、attempt resolution 和质量检查。
+    inputs: [date, optional_search_results]
+    outputs: [candidates.jsonl, validated_candidates.jsonl, gated_candidates.jsonl, items.jsonl, report.md, intel.db.research_items, data/run_logs/*.run_log.md]
+    scope: research_daily
+    guardrails:
+      - 研究员式日报正式交付前仍必须另跑 source-sweep/resolve-attempts、配置外开放发现记录和 check-brief-quality。
+      - 默认先收集当天发布内容，再分类；不要从一个窄主题直接生成一条资讯。
+      - 配置源是优先级，不是围栏；发现配置外来源时，按证据等级和事件质量判断。
+      - background_signal、列表页、活动页、奖项页、泛泛观点、产品营销默认不能进入主文。

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["entity_id", "name", "entity_type", "aliases", "countries", "first_seen_at", "last_seen_at", "source_event_ids", "confidence"],
+  "properties": {
+    "entity_id": {"type": "string"},
+    "name": {"type": "string"},
+    "entity_type": {"enum": ["family", "person", "company", "family_office", "holding_company", "trust", "fund", "regulator", "court", "unknown"]},
+    "aliases": {"type": "array", "items": {"type": "string"}},
+    "countries": {"type": "array", "items": {"type": "string"}},
+    "first_seen_at": {"type": "string"},
+    "last_seen_at": {"type": "string"},
+    "source_event_ids": {"type": "array", "items": {"type": "string"}},
+    "confidence": {"type": "number"}
+  },
+  "additionalProperties": true
+}
+

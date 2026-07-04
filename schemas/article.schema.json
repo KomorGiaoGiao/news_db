@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["run_id", "article_id", "url", "title", "fetched_at", "raw_text", "text_length", "fetch_status"],
+  "properties": {
+    "run_id": {"type": "string"},
+    "article_id": {"type": "string"},
+    "url": {"type": "string"},
+    "canonical_url": {"type": ["string", "null"]},
+    "title": {"type": "string"},
+    "source_name": {"type": ["string", "null"]},
+    "published_at": {"type": ["string", "null"]},
+    "fetched_at": {"type": "string"},
+    "language": {"type": ["string", "null"]},
+    "html_path": {"type": ["string", "null"]},
+    "raw_text": {"type": "string"},
+    "text_length": {"type": "integer"},
+    "search_queries": {"type": "array", "items": {"type": "string"}},
+    "fetch_status": {"enum": ["ok", "failed", "skipped"]},
+    "error": {"type": ["string", "null"]}
+  },
+  "additionalProperties": true
+}
+
