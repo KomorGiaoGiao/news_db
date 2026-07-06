@@ -15,6 +15,14 @@ source_weights:
     source_type: official_regulatory
     base_evidence_level: A
     reliability_score: 1.0
+  fsb.org:
+    source_type: official_multilateral
+    base_evidence_level: A
+    reliability_score: 0.94
+  centralbanking.com:
+    source_type: central_bank_policy_media
+    base_evidence_level: B
+    reliability_score: 0.76
   fca.org.uk:
     source_type: official_regulatory
     base_evidence_level: A
@@ -119,11 +127,19 @@ source_weights:
     source_type: private_wealth_vertical_media
     base_evidence_level: B
     reliability_score: 0.84
+  globalprivatebanker.net:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.78
   campdenwealth.com:
     source_type: family_office_vertical_media
     base_evidence_level: B
     reliability_score: 0.82
   privatebankerinternational.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  caproasia.com:
     source_type: private_wealth_vertical_media
     base_evidence_level: B
     reliability_score: 0.82
@@ -143,6 +159,10 @@ source_weights:
     source_type: wealth_management_vertical_media
     base_evidence_level: B
     reliability_score: 0.8
+  advisorperspectives.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.7
   privateequityinternational.com:
     source_type: alternatives_vertical_media
     base_evidence_level: B
@@ -151,6 +171,14 @@ source_weights:
     source_type: family_business_vertical_media
     base_evidence_level: B
     reliability_score: 0.78
+  thefopro.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  familyofficemag.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.7
   citywire.com:
     source_type: wealth_management_vertical_media
     base_evidence_level: B
@@ -187,6 +215,10 @@ source_weights:
     source_type: institutional_investor_data
     base_evidence_level: C
     reliability_score: 0.7
+  dakota.com:
+    source_type: family_office_data_provider
+    base_evidence_level: C
+    reliability_score: 0.62
   actecfoundation.org:
     source_type: trust_estate_governance
     base_evidence_level: C
@@ -207,6 +239,66 @@ source_weights:
     source_type: private_wealth_institutional
     base_evidence_level: C
     reliability_score: 0.68
+  citi.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  citigroup.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  jpmorgan.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.7
+  privatebank.jpmorgan.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.7
+  juliusbaer.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.7
+  pictet.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.7
+  lombardodier.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  hsbcprivatebank.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  db.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.66
+  morganstanley.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  goldmansachs.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  cerulli.com:
+    source_type: wealth_management_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  pwc.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.74
+  ey.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  deloitte.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
   agreusgroup.com:
     source_type: family_office_recruitment
     base_evidence_level: C
@@ -231,6 +323,58 @@ source_weights:
     source_type: philanthropy_foundation_data
     base_evidence_level: B
     reliability_score: 0.74
+  hkma.gov.hk:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 1.0
+  info.gov.hk:
+    source_type: official_government
+    base_evidence_level: A
+    reliability_score: 0.98
+  investhk.gov.hk:
+    source_type: official_investment_promotion
+    base_evidence_level: A
+    reliability_score: 0.94
+  familyofficehk.gov.hk:
+    source_type: official_family_office_hub
+    base_evidence_level: A
+    reliability_score: 0.94
+  sc.com.my:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.96
+  bnm.gov.my:
+    source_type: official_central_bank
+    base_evidence_level: A
+    reliability_score: 0.96
+  forestcitycgpv.com:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.82
+  investmalaysia.gov.my:
+    source_type: official_investment_promotion
+    base_evidence_level: A
+    reliability_score: 0.92
+  mofe.go.kr:
+    source_type: official_government
+    base_evidence_level: A
+    reliability_score: 0.94
+  bok.or.kr:
+    source_type: official_central_bank
+    base_evidence_level: A
+    reliability_score: 0.94
+  krx.co.kr:
+    source_type: official_exchange
+    base_evidence_level: A
+    reliability_score: 0.92
+  irs.gov:
+    source_type: official_tax_authority
+    base_evidence_level: A
+    reliability_score: 1.0
+  treasury.gov:
+    source_type: official_government
+    base_evidence_level: A
+    reliability_score: 0.96
   conference-board.org:
     source_type: conference_agenda_signal
     base_evidence_level: C
@@ -239,6 +383,14 @@ source_weights:
     source_type: family_office_network
     base_evidence_level: C
     reliability_score: 0.64
+  marketsgroup.org:
+    source_type: conference_agenda_signal
+    base_evidence_level: C
+    reliability_score: 0.62
+  prestelandpartner.com:
+    source_type: conference_agenda_signal
+    base_evidence_level: C
+    reliability_score: 0.62
   modus.news:
     source_type: family_office_vertical_media
     base_evidence_level: B
@@ -319,6 +471,18 @@ source_weights:
     source_type: legal_tax_private_client
     base_evidence_level: C
     reliability_score: 0.7
+  icemiller.com:
+    source_type: legal_tax_private_client
+    base_evidence_level: C
+    reliability_score: 0.68
+  alpadis.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
+  cavenwellgroup.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
   bakermckenzie.com:
     source_type: legal_tax_private_client
     base_evidence_level: C
@@ -371,10 +535,50 @@ source_weights:
     source_type: asia_business_media
     base_evidence_level: B
     reliability_score: 0.82
+  straitstimes.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  koreaherald.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  koreatimes.co.kr:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  taiwannews.com.tw:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  media-outreach.com:
+    source_type: press_release_distribution
+    base_evidence_level: C
+    reliability_score: 0.66
+  bastillepost.com:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.62
+  asianinvestor.net:
+    source_type: institutional_investor_media
+    base_evidence_level: B
+    reliability_score: 0.78
   vccircle.com:
     source_type: india_private_capital_media
     base_evidence_level: B
     reliability_score: 0.78
+  outlookbusiness.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  inc42.com:
+    source_type: india_startup_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  yourstory.com:
+    source_type: india_startup_media
+    base_evidence_level: C
+    reliability_score: 0.7
 default:
   source_type: unknown
   base_evidence_level: D

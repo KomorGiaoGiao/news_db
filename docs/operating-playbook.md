@@ -1,10 +1,6 @@
 # 运行手册
 
-研究员式严格日报：
-
-```bash
-REPORT_DATE=$(date +%F) scripts/run_strict_daily.sh
-```
+研究员式日报必须按 `AGENTS.md` 和 `skills/global-family-office-news-brief.md` 执行；本项目不再提供一键旧日报脚本。
 
 配置源扫全：
 
@@ -26,11 +22,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi social-watchlist --json
 
 免费路线优先从 watchlist 出发，用搜索引擎发现公开 X 链接，再用 FxTwitter 类工具读取已知 tweet URL。社交/平台信号只作为线索，不能不经补证直接写入日报主文。
 
-敏感 claim 复核：
-
-```bash
-.venv/bin/foi review claims --run-id $(date +%F)-review --db data/intel.db --out data/review_queue/$(date +%F).claim_review.md --json
-```
+敏感 claim 复核必须在当前 `research_items` 链路内依据 `docs/evidence-policy.md` 做限定语、证据等级和二跳追证记录；旧 `foi review claims` 入口已移除。
 
 状态检查：
 
@@ -40,9 +32,8 @@ PYTHONPATH=. .venv/bin/python -m tools.foi social-watchlist --json
 
 本地自动化：
 
-- `scripts/run_strict_daily.sh`：运行研究员式严格日报，脚本 stdout 追加到 `logs/`，研究运行记录写入 `data/run_logs/`。
-- `configs/cron.example`：cron 示例。
-- `configs/com.family-office-intel.daily.plist.example`：launchd 示例。
+- `configs/cron.example`：仅保留人工研究提醒示例，不再调用旧日报脚本。
+- `configs/com.family-office-intel.daily.plist.example`：仅保留人工研究提醒示例，不再调用旧日报脚本。
 
 需要重点监控：
 

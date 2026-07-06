@@ -77,7 +77,7 @@ def test_write_research_items_upserts_and_preserves_nested_json(tmp_path):
 
     stats = write_research_items("items-test", str(db), str(input_path))
 
-    assert stats == {"items": 1}
+    assert stats == {"items": 1, "skipped": 0}
     with sqlite3.connect(db) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM research_items WHERE item_id = ?", ("2026-07-02-apb-ubs-hp-wealth",)).fetchone()
@@ -119,6 +119,76 @@ def test_foi_write_items_cli_json(tmp_path):
     payload = json.loads(completed.stdout)
     assert payload["status"] == "success"
     assert payload["items"] == 1
+    assert payload["skipped"] == 0
     with sqlite3.connect(db) as conn:
         count = conn.execute("SELECT COUNT(*) FROM research_items").fetchone()[0]
     assert count == 1
+
+
+def test_write_research_items_skips_uncurated_background_noise(tmp_path):
+    db = tmp_path / "intel.db"
+    input_path = tmp_path / "items.jsonl"
+    write_jsonl(
+        input_path,
+        [
+            _item(
+                item_id="noise",
+                headline_zh="旧文章噪声",
+                date_validation={
+                    "target_date": "2026-07-02",
+                    "event_date": None,
+                    "published_date": None,
+                    "url_date": None,
+                    "date_basis": "unclear",
+                    "date_status": "unclear",
+                    "date_confidence": "low",
+                    "date_evidence": "no date evidence",
+                    "eligible_for_daily_main": False,
+                    "editorial_gate_status": "background",
+                    "date_mismatch_reason": "no date evidence",
+                },
+            ),
+            _item(item_id="main"),
+        ],
+    )
+
+    stats = write_research_items("items-filter", str(db), str(input_path))
+
+    assert stats == {"items": 1, "skipped": 1}
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT item_id FROM research_items").fetchall()
+    assert rows == [("main",)]
+
+
+def test_write_research_items_keeps_readable_dated_background(tmp_path):
+    db = tmp_path / "intel.db"
+    input_path = tmp_path / "items.jsonl"
+    write_jsonl(
+        input_path,
+        [
+            _item(
+                item_id="background",
+                score=6,
+                date_validation={
+                    "target_date": "2026-07-02",
+                    "event_date": None,
+                    "published_date": "2026-07-01",
+                    "url_date": None,
+                    "date_basis": "published_date",
+                    "date_status": "nearby_context",
+                    "date_confidence": "medium",
+                    "date_evidence": "published_date=2026-07-01",
+                    "eligible_for_daily_main": False,
+                    "editorial_gate_status": "background",
+                    "date_mismatch_reason": "发布时间接近目标日期，但不是目标日期",
+                },
+            )
+        ],
+    )
+
+    stats = write_research_items("items-background", str(db), str(input_path))
+
+    assert stats == {"items": 1, "skipped": 0}
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT item_id, eligible_for_daily_main FROM research_items").fetchall()
+    assert rows == [("background", 0)]

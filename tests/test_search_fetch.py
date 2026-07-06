@@ -1,9 +1,11 @@
 import subprocess
 import sys
+import time
 
 from tools.common.jsonl import read_jsonl
 from tools.fetch_article import fetch_articles
 from tools.search_news import load_queries, parse_rss_feed, run_search
+from tools.source_patrol import run_source_patrol
 from tools.source_sweep import build_source_queries, run_source_sweep
 
 
@@ -239,6 +241,209 @@ default:
     queries = build_source_queries("July 1, 2026", str(config), include_official=False)
 
     assert [query["domain"] for query in queries] == ["familywealthreport.com"]
+
+
+def test_source_patrol_attempts_every_configured_source(monkeypatch, tmp_path):
+    config = tmp_path / "source_weights.yaml"
+    out = tmp_path / "source-patrol.jsonl"
+    seen = tmp_path / "source-patrol.seen.jsonl"
+    attempts = tmp_path / "source-patrol.attempts.jsonl"
+    config.write_text(
+        """
+source_weights:
+  caproasia.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.82
+    entrypoints:
+      - https://www.caproasia.com/
+    keywords:
+      - offshore CNY
+  blocked.example:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.7
+default:
+  source_type: unknown
+  base_evidence_level: D
+  reliability_score: 0.4
+""",
+        encoding="utf-8",
+    )
+
+    def fake_fetch(url, user_agent, timeout):
+        if "blocked" in url:
+            raise RuntimeError("blocked")
+        if "private-wealth-news" in url:
+            return (
+                200,
+                """
+                <html><body>
+                  <a href="/2026/07/05/china-brokerage-guotai-haitong-securities-receives-china-regulatory-approval-to-trade-offshore-cny-effective-6-7-26/">Offshore CNY approval effective 6/7/26</a>
+                  <a href="/about/">About</a>
+                </body></html>
+                """,
+            )
+        return (
+            200,
+            """
+            <html><body>
+              <a href="/category/news/private-wealth-news/">Private Banking / Private Wealth</a>
+              <a href="/about/">About</a>
+            </body></html>
+            """,
+        )
+
+    monkeypatch.setattr("tools.source_patrol.fetch_entrypoint", fake_fetch)
+
+    stats = run_source_patrol(
+        "patrol-test",
+        "2026-07-06",
+        "July 6, 2026",
+        str(out),
+        str(attempts),
+        seen_out=str(seen),
+        config_path=str(config),
+        max_items_per_source=10,
+        max_follow_links_per_source=2,
+        workers=2,
+    )
+
+    records = list(read_jsonl(out))
+    seen_rows = list(read_jsonl(seen))
+    attempt_rows = list(read_jsonl(attempts))
+    assert stats["sources"] == 2
+    assert stats["attempted"] == 2
+    assert stats["records"] == 1
+    assert stats["workers"] == 2
+    assert stats["seen_records"] >= 2
+    assert any(row["matched"] for row in seen_rows)
+    assert any(row["matched"] and not row["candidate_link"] for row in seen_rows)
+    assert any(row["candidate_link"] for row in seen_rows)
+    assert any(not row["matched"] for row in seen_rows)
+    assert any(row["depth"] == 1 for row in seen_rows)
+    assert {row["domain"] for row in attempt_rows} == {"caproasia.com", "blocked.example"}
+    assert {row["status"] for row in attempt_rows} == {"success_relevant", "failed"}
+    assert next(row for row in attempt_rows if row["domain"] == "caproasia.com")["pages_read"] == 2
+    assert next(row for row in attempt_rows if row["domain"] == "caproasia.com")["followed_links"] == 1
+    assert attempt_rows[0]["sample_seen_links"]
+    assert records[0]["source"] == "source_patrol"
+    assert records[0]["domain"] == "caproasia.com"
+
+
+def test_source_patrol_deadline_writes_failed_attempts(monkeypatch, tmp_path):
+    config = tmp_path / "source_weights.yaml"
+    out = tmp_path / "source-patrol.jsonl"
+    seen = tmp_path / "source-patrol.seen.jsonl"
+    attempts = tmp_path / "source-patrol.attempts.jsonl"
+    config.write_text(
+        """
+source_weights:
+  slow-one.example:
+    source_type: family_office_vertical_media
+  slow-two.example:
+    source_type: family_office_vertical_media
+""",
+        encoding="utf-8",
+    )
+
+    def slow_fetch(url, user_agent, timeout):
+        time.sleep(0.2)
+        return (200, "<html><body><a href='/x'>Family Office Article</a></body></html>")
+
+    monkeypatch.setattr("tools.source_patrol.fetch_entrypoint", slow_fetch)
+
+    stats = run_source_patrol(
+        "patrol-deadline-test",
+        "2026-07-06",
+        "July 6, 2026",
+        str(out),
+        str(attempts),
+        seen_out=str(seen),
+        config_path=str(config),
+        workers=2,
+        deadline_seconds=0,
+    )
+
+    rows = list(read_jsonl(attempts))
+    assert stats["sources"] == 2
+    assert len(rows) == 2
+    assert {row["status"] for row in rows} == {"failed"}
+    assert all(row["failure_reason"] == "source patrol deadline exceeded" for row in rows)
+
+
+def test_source_patrol_prioritizes_dated_articles_over_category_links():
+    from tools.source_patrol import extract_links
+
+    html = """
+    <html><body>
+      <a href="/category/news/">Breaking</a>
+      <a href="/category/news/private-wealth-news/">Private Banking / Private Wealth</a>
+      <a href="/category/news/family-office-news/">Family Office</a>
+      <a href="/2026/07/05/france-billionaire-lvmh-chairman-ceo-bernard-arnault-tax-ruling/">France Billionaire LVMH Chairman & CEO Bernard Arnault Tax Ruling</a>
+    </body></html>
+    """
+
+    links = extract_links("https://www.caproasia.com/category/news/private-wealth-news/", html, 1)
+
+    assert links[0]["url"].endswith("/2026/07/05/france-billionaire-lvmh-chairman-ceo-bernard-arnault-tax-ruling/")
+
+
+def test_source_patrol_keeps_old_or_undated_matches_in_seen_only(monkeypatch, tmp_path):
+    config = tmp_path / "source_weights.yaml"
+    out = tmp_path / "source-patrol.jsonl"
+    seen = tmp_path / "source-patrol.seen.jsonl"
+    attempts = tmp_path / "source-patrol.attempts.jsonl"
+    config.write_text(
+        """
+source_weights:
+  famcap.com:
+    source_type: family_office_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.8
+    entrypoints:
+      - https://www.famcap.com/
+default:
+  source_type: unknown
+  base_evidence_level: D
+  reliability_score: 0.4
+""",
+        encoding="utf-8",
+    )
+
+    def fake_fetch(url, user_agent, timeout):
+        return (
+            200,
+            """
+            <html><body>
+              <a href="/2021/05/the-new-multi-family-office-the-family-backed-investment-fund/">The new multi-family office – the family-backed investment fund</a>
+              <a href="/family-office/">Family Office</a>
+            </body></html>
+            """,
+        )
+
+    monkeypatch.setattr("tools.source_patrol.fetch_entrypoint", fake_fetch)
+
+    stats = run_source_patrol(
+        "patrol-noise-test",
+        "2026-07-01",
+        "July 1, 2026",
+        str(out),
+        str(attempts),
+        seen_out=str(seen),
+        config_path=str(config),
+        max_items_per_source=10,
+        max_follow_links_per_source=0,
+        workers=1,
+    )
+
+    records = list(read_jsonl(out))
+    seen_rows = list(read_jsonl(seen))
+    assert stats["records"] == 0
+    assert records == []
+    assert any(row["matched"] for row in seen_rows)
+    assert all(not row["candidate_link"] for row in seen_rows)
+    assert any(row["date_status"] in {"other_date", "unclear"} for row in seen_rows)
 
 
 def test_source_weights_include_expanded_family_office_sources():

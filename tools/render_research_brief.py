@@ -76,11 +76,14 @@ def _normalized_candidate(record: dict) -> dict:
     score = int(record.get("score") or 0)
     category = record.get("category") or "background_signal"
     risk_language_needed = bool(record.get("risk_language_needed")) or category in RISK_CATEGORIES
+    what_happened = record.get("what_happened_zh") or record.get("what_happened") or record.get("summary_zh") or record.get("summary") or ""
+    why_it_matters = record.get("why_it_matters_zh") or record.get("why_it_matters") or ""
     return {
         "title_zh": record.get("title_zh") or record.get("title") or "未命名线索",
         "category": category,
         "heading": CATEGORY_HEADINGS.get(category, "值得继续跟踪的线索"),
         "score": score,
+        "editorial_gate_status": record.get("editorial_gate_status") or "",
         "date_status": record.get("date_status") or "unclear",
         "date_basis": record.get("date_basis") or "unclear",
         "event_date": record.get("event_date"),
@@ -93,8 +96,9 @@ def _normalized_candidate(record: dict) -> dict:
         "evidence_level": record.get("evidence_level") or "D",
         "source_name": record.get("source_name") or "来源",
         "source_url": record.get("source_url") or "",
-        "what_happened": record.get("what_happened_zh") or record.get("what_happened") or record.get("summary_zh") or record.get("summary") or "",
-        "why_it_matters": record.get("why_it_matters_zh") or record.get("why_it_matters") or "",
+        "what_happened": what_happened,
+        "why_it_matters": why_it_matters,
+        "publishable_text": _is_publishable_text(what_happened) and (not why_it_matters or _is_publishable_text(why_it_matters)),
         "risk_language_needed": risk_language_needed,
     }
 
@@ -108,9 +112,19 @@ def load_candidates(input_path: str) -> list[dict]:
 
 
 def render_markdown(candidates: list[dict], date_value: str) -> str:
-    main_items = [item for item in candidates if item["score"] >= 7 and item["eligible_for_daily_main"]]
-    follow_items = [item for item in candidates if 5 <= item["score"] < 7 and item["eligible_for_daily_main"]]
-    date_rejected_items = [item for item in candidates if item["score"] >= 5 and not item["eligible_for_daily_main"]]
+    main_items = [
+        item for item in candidates
+        if item["score"] >= 7 and item["eligible_for_daily_main"] and item["publishable_text"]
+    ]
+    follow_items = [
+        item for item in candidates
+        if 5 <= item["score"] < 7 and item["eligible_for_daily_main"] and item["publishable_text"]
+    ]
+    background_items = [
+        item for item in candidates
+        if _should_render_background(item)
+    ]
+    excluded_count = max(0, len(candidates) - len(main_items) - len(follow_items) - len(background_items))
     full_date_label = _format_full_date_label(date_value)
     lines = [
         f"# 全球家办情报日报｜{full_date_label}",
@@ -123,12 +137,12 @@ def render_markdown(candidates: list[dict], date_value: str) -> str:
         lines.append(f"- 本期保留 {len(main_items)} 条可进入对外正文的严格日期资讯，主要集中在{'、'.join(categories)}。")
         if follow_items:
             lines.append(f"- 另有 {len(follow_items)} 条达到跟踪价值但尚不足以作为主文的线索，放入观察池。")
-        if date_rejected_items:
-            lines.append(f"- {len(date_rejected_items)} 条强相关线索因日期、来源或确认程度不足降级为背景材料。")
+        if excluded_count:
+            lines.append(f"- {excluded_count} 条候选因日期、来源、正文质量或确认程度不足，仅保留在审计文件中，不进入日报正文。")
     else:
         lines.append("- 未形成可对外发布的正式主文；本文件只保留可追溯的搜索记录、背景线索和后续观察方向。")
-        if date_rejected_items:
-            lines.append(f"- 发现 {len(date_rejected_items)} 条相关但未满足目标日期或证据要求的背景线索，需继续追证后再进入正式简报。")
+        if excluded_count:
+            lines.append(f"- 发现 {excluded_count} 条候选未满足目标日期、证据或中文正文要求，已留在审计文件中。")
     lines.append("")
 
     if main_items:
@@ -153,13 +167,13 @@ def render_markdown(candidates: list[dict], date_value: str) -> str:
         lines.extend(["## 值得继续跟踪的线索", ""])
         for item in follow_items:
             lines.extend(_render_item(item, background=True))
-    if date_rejected_items:
-        lines.extend(["## 背景线索与降级说明", ""])
-        for item in date_rejected_items:
+    if background_items:
+        lines.extend(["## 精选背景观察", ""])
+        for item in background_items:
             lines.extend(_render_item(item, background=True))
     sources = []
     seen_urls = set()
-    for item in [*main_items, *follow_items, *date_rejected_items]:
+    for item in [*main_items, *follow_items, *background_items]:
         url = item["source_url"]
         if not url or url in seen_urls:
             continue
@@ -208,6 +222,27 @@ def _zh_body_text(text: str, field_label: str) -> str:
     return text
 
 
+def _is_publishable_text(text: str) -> bool:
+    if not text:
+        return False
+    if "英文摘要未进入正式正文" in text or "请补写中文表述" in text:
+        return False
+    return not _looks_like_english_body(text)
+
+
+def _should_render_background(item: dict) -> bool:
+    if not item["publishable_text"]:
+        return False
+    if item["eligible_for_daily_main"]:
+        return False
+    if item["date_status"] == "unclear":
+        return False
+    status = str(item["editorial_gate_status"] or "").lower()
+    if status in {"background_curated", "observe_curated", "research_observation_curated"}:
+        return True
+    return status == "background" and item["score"] >= 5
+
+
 def _looks_like_english_body(text: str) -> bool:
     cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text))
     latin_words = re.findall(r"[A-Za-z]{3,}", text)
@@ -246,7 +281,13 @@ def _background_disposition(item: dict) -> str:
 
 def render_research_brief(input_path: str, date_value: str, out: str, output_format: str = "markdown") -> dict:
     candidates = load_candidates(input_path)
-    payload = {"date": date_value, "candidate_count": len(candidates), "kept_count": len([item for item in candidates if item["score"] >= 5])}
+    kept_count = len(
+        [
+            item for item in candidates
+            if item["publishable_text"] and (item["eligible_for_daily_main"] or _should_render_background(item))
+        ]
+    )
+    payload = {"date": date_value, "candidate_count": len(candidates), "kept_count": kept_count}
     if output_format == "json":
         content = json.dumps({"metadata": payload, "candidates": candidates}, ensure_ascii=False, indent=2)
     else:

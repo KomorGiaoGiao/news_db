@@ -6,7 +6,9 @@
   <string>com.family-office-intel.daily</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/x/Desktop/资讯数据库/scripts/run_strict_daily.sh</string>
+    <string>/bin/sh</string>
+    <string>-lc</string>
+    <string>cd /Users/x/Desktop/资讯数据库 &amp;&amp; printf 'Read AGENTS.md and run the global-family-office-news-brief chain for %s\n' "$(date +%F)" &gt;&gt; logs/daily-reminder.log</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/x/Desktop/资讯数据库</string>

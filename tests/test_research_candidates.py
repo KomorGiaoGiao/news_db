@@ -356,11 +356,8 @@ def test_research_candidates_to_brief_fixture_smoke(tmp_path):
     assert first.returncode == 0
     assert second.returncode == 0
     text = brief.read_text(encoding="utf-8")
-    assert "## 人员与团队变动" in text
-    assert "## 诉讼、监管与争议" in text
-    assert "UBS 私人银行家加入新加坡多家办 HP Wealth Management" in text
-    assert "渣打新加坡 1MDB 相关索赔继续审理" in text
     assert "## 执行摘要" in text
-    assert "## 今日重点" in text
-    assert "**证据与日期**：证据等级 B；目标日期；发布时间 2026-07-02；published_date=2026-07-02。" in text
-    assert "敏感表述：据报道" in text
+    assert "未形成可对外发布的正式主文" in text
+    assert "UBS 私人银行家加入新加坡多家办 HP Wealth Management" not in text
+    assert "渣打新加坡 1MDB 相关索赔继续审理" not in text
+    assert "英文摘要未进入正式正文" not in text

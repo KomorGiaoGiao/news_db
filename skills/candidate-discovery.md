@@ -2,11 +2,11 @@
 
 用于每日简报的第一阶段：用 LLM/live web search 先找候选地图。只有在 `global-family-office-news-brief.md` 要求进入 Stage 1，或发现层低产出、明显漏项时才读取本文件。
 
-目标：先像研究员一样打开搜索空间，生成 10-20 条候选。不要从 source-sweep、配置源列表或单一 `family office` 字面词开局。
+目标：先像研究员一样打开搜索空间，生成至少 25 条候选。不要从 source-sweep、配置源列表或单一 `family office` 字面词开局。
 
 ## 候选地图硬门
 
-Stage 1 结束前必须形成候选地图；没有候选地图，不许进入 source-sweep。
+Stage 1 结束前必须形成候选地图；没有候选地图，不许进入 source-patrol/source-sweep。
 
 ```text
 candidate_id:
@@ -28,12 +28,15 @@ notes:
 
 最低要求：
 
-- 目标 10-20 条候选；少于 10 条时记录补搜路径和仍不足的原因。
-- 覆盖至少 6 类：人员、结构、区域、治理、风险、投资、传承、家族企业、慈善/基金会。
+- 目标至少 25 条候选；少于 25 条时记录补搜路径和仍不足的原因，并继续扩散。
+- 覆盖至少 8 类：家办本体/SFO/MFO、私人财富/UHNW/private banking、亚洲与中东金融中心/家办税制、外汇/资本市场准入/离岸交易/MSCI/跨境流动性、税务/信托/儿童账户/赠与/传承规划、家族企业控制权/继承/治理、慈善/基金会/影响力投资、诉讼/监管/争议/声誉风险。
 - 每个 query 记录 result_count、采用/剔除理由。
 - 不得只用 `site:` query；不得只搜配置源；不得只搜 `family office`。
+- 必须使用 `configs/discovery_queries.yaml` 里的 query set，不能只跑本文件的示例 query。至少展开 `freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`。
 
 ## 第一批普通语义搜索
+
+先做一轮 `freeform_open_sprint`：像自然语言提问一样搜“某日全球家办圈有什么值得看”，不要先自我限制成硬新闻。把同日发布的家办专业文章、活动、税务/信托、科技、私募、慈善、网络安全、跨境财富管理和私人银行平台变化先收进素材篮子，再分层。
 
 把 `{date_text}` 替换成目标日期英文，例如 `June 16, 2026`；同时使用 `{date_text_alt}`，例如 `16 June 2026`。
 
@@ -153,9 +156,29 @@ unconfigured_open_web_booster:
 social_linkedin_booster:
 site:x.com "family office" "{date_text}"
 site:linkedin.com/posts "family office" "{date_text}"
+
+macro_market_structure_booster:
+"offshore transactions" "{date_text}" "Korea"
+"24-hour currency trading" "{date_text}" "Korea"
+"MSCI developed market" "{date_text}" "Korea"
+"capital market access" "{date_text}" "wealth management"
+site:caproasia.com "{date_text}"
+
+estate_tax_planning_booster:
+"children account" "{date_text}" "wealth"
+"minor account" "{date_text}" "wealth planning"
+"gift tax" "{date_text}" "wealth planning"
+"Trump Accounts" "{date_text}"
+site:ubs.com "{date_text}" "estate planning"
+
+institutional_research_booster:
+site:ubs.com "{date_text}" "global family office"
+site:hkma.gov.hk "{date_text}" "family office"
+site:mas.gov.sg "{date_text}" "single family office"
+site:investhk.gov.hk "{date_text}" "family office"
 ```
 
-如果补完后仍少于 4 条主文候选，或投资/治理/结构/区域/风险中缺两类以上，读取 `skills/discovery-expansion-patterns.md`，按扩散循环继续找。扩散后仍低产出可以 PASS，但必须在 run_log 写明 `recall_expansion_completed=true`、空栏目、已尝试 query 和为什么没有更多候选。
+如果补完后仍少于 4 条严格主文候选，或最终报告少于 12 条可读资讯，或投资/治理/结构/区域/风险中缺两类以上，读取 `skills/discovery-expansion-patterns.md`，按扩散循环继续找。扩散后仍低产出可以 PASS，但必须在 run_log 写明 `recall_expansion_completed=true`、空栏目、已尝试 query、`strict_main_items`、`background_items`、`rejected_items` 和为什么没有更多候选。
 
 ## 6.16 回归检查
 

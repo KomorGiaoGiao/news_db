@@ -2,11 +2,11 @@
 
 把指定日期的全球家族办公室、富豪家族、家族企业、私人财富和家族资本生态资讯，做成中文结构化研究简报。
 
-核心原则：**LLM 先当研究员，工具后当审稿人和档案员**。先用 live web search 做语义发现，找出 10-20 条候选；再用 source-sweep、日期校验、证据规则和质量门做审计闭环。不要让配置源、pipeline 或关键词模板决定今天世界上发生了什么。
+核心原则：**LLM 先当研究员，工具后当审稿人和档案员**。先用 live web search 做语义发现，找出至少 25 条真实候选；再用 source-patrol 真实逐源巡检配置源，最后用日期校验、证据规则和质量门做审计闭环。不要让配置源、pipeline 或关键词模板决定今天世界上发生了什么，也不要用“生成了 query 清单”冒充“读过配置源”。
 
 一句话定位：这不是“跑配置源日报”，而是“研究员式发现 + 机器可追溯审计”。配置源是兜底覆盖，不是搜索围栏；工具链是防漏和归档，不是发现主路径。
 
-研究员式简报必须同时有分类开放发现、配置源覆盖和配置外搜索记录；先按分类开放发现，再用配置源兜底覆盖。
+研究员式简报必须同时有自然语言宽搜、分类开放发现、配置源真实巡检和配置外搜索记录；先做 `freeform_open_sprint` 和分类开放发现，再用 source-patrol 对配置源逐源读取兜底。
 
 ## 何时使用
 
@@ -19,8 +19,8 @@
 
 不要使用：
 
-- 用户只问某个 claim 是否可靠。用 `sensitive-claim-review.md` 或 `source-verification.md`。
-- 用户要实体合并/消歧。用 `entity-resolution.md`。
+- 用户只问某个 claim 是否可靠。当前项目没有 agent-facing 的独立敏感 claim skill；按 `docs/evidence-policy.md` 做证据分级和二跳追证，或说明需要人工复核。
+- 用户要实体合并/消歧。当前日报链路没有已接入的实体消歧节点；只能在 run_log 记录人工消歧依据，不得假装已跑实体消歧流水线。
 
 ## 必读文件
 
@@ -51,7 +51,7 @@
 正确顺序：
 
 ```text
-LLM 语义发现 -> 候选地图 -> 二跳追证 -> source-sweep 兜底审计 -> 日期/编辑门 -> 质量检查 -> 中文日报/items/DB
+discovery-attempts 结构化开放发现 -> freeform_open_sprint 自然语言宽搜 -> LLM/live search 填核心结果 -> resolve-discovery-attempts 结案核心覆盖/标记 backlog -> candidate-map 候选地图 -> check-discovery-depth 研究深度门 -> 二跳追证 -> source-patrol 逐源巡检 -> source-sweep 日期 query 兼容兜底 -> 日期/编辑门 -> 质量检查 -> 中文日报/items/DB
 ```
 
 错误顺序：
@@ -60,7 +60,7 @@ LLM 语义发现 -> 候选地图 -> 二跳追证 -> source-sweep 兜底审计 ->
 source-sweep -> 自动候选 -> 自动报告 -> LLM 补洞
 ```
 
-不要让 source-sweep 或 `source_weights.yaml` 抢在研究员发现前面。source-sweep 只回答“配置源有没有扫过、有没有漏掉”，不回答“今天有哪些家办资讯”。
+不要让 source-sweep 或 `source_weights.yaml` 抢在研究员发现前面。`source-patrol` 才是配置源真实巡检证明；source-sweep 只生成 date query 兼容清单，不回答“这个配置源真的读过没有”。
 
 机器链路固定为：
 
@@ -130,6 +130,17 @@ date_mismatch_reason:
 - 主题直接写 family office / SFO / family wealth / family business governance / UHNW family。
 - 不是纯营销、空泛观点、活动预告或无具体洞察的 SEO 文。
 
+### Stage 0：自然语言宽搜
+
+先执行 `freeform_open_sprint`。这一轮不要像表格员一样顺着配置源跑；要像研究员一样问：目标日全球家办圈、私人财富圈、家族企业和家族资本生态有什么值得看？允许把家办直接新闻、同日专业文章、活动、税务/信托/科技/私募/慈善/网络安全/跨境财富管理等高相关生态信号先放进素材篮子，后续再分层。
+
+硬要求：
+
+- `candidate-map` 中至少 5 条候选来自 `query_set=freeform_open_sprint`。
+- 这一轮必须先于 source-patrol/source-sweep。
+- 不要在这一轮过早判断“不是硬新闻所以不要”；先保留为 `same_day_observation` 或 `ecosystem_background`，再交给日期门和编辑门。
+- 不能把背景伪装成严格主文；宽搜只负责扩大素材面。
+
 ### Stage 1：分类开放发现
 
 ## Discovery Modules
@@ -146,16 +157,62 @@ date_mismatch_reason:
 
 围绕 litigation、regulatory、lawsuit、fraud、sanction、inheritance dispute、divorce、trust dispute、family business feud 等风险词做开放搜索。敏感 claim 必须按证据政策处理。
 
-## Stage 1：LLM 语义发现
+## Stage 1 执行：LLM 语义发现
 
-目标：先像研究员一样找候选，而不是像表格员一样扫域名。进入本阶段必须读取 `skills/candidate-discovery.md`，按其中规则用 live web search 生成候选地图。
+目标：先像研究员一样找候选，而不是像表格员一样扫域名。进入本阶段必须读取 `skills/candidate-discovery.md`，先生成结构化 discovery attempts，再按其中规则用 live web search 填写结果并生成候选地图。
+
+先生成 attempts：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi discovery-attempts \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --date YYYY-MM-DD \
+  --date-text "June 16, 2026" \
+  --date-text-alt "16 June 2026" \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.attempts.jsonl \
+  --json
+```
+
+然后执行 live/open web search。`pending_live_search` 只是 discovery-attempts 的初始状态；required query sets 的核心 query 必须真实执行并用 `foi resolve-discovery-attempts` 回填为 `success_relevant`、`success_no_relevant`、`failed`、`blocked_paywall` 或 `not_machine_readable`，填写 `attempted/result_count/adopted_count/excluded_count/checked_url_or_search/failure_reason/notes`。非核心长尾 query 可以标为 `backlog_optional`，但必须写明原因；只在 run_log 写 batch 名不算完成。
+
+回填示例：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi resolve-discovery-attempts \
+  --attempts data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.attempts.jsonl \
+  --resolutions data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.resolutions.jsonl \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.resolved_attempts.jsonl \
+  --json
+```
 
 硬门：
 
-- 没有候选地图，不许进入 source-sweep。
+- 没有候选地图，不许进入 source-patrol/source-sweep。
+- 候选地图必须由 `foi candidate-map` 生成，并用 `foi check-discovery-depth` 检查；REVISE 时不许进入 source-patrol/source-sweep。
 - 候选发现必须包含普通语义搜索、日期变体、语义扩展、主题定向和垂直源定向。
+- 必须把 `configs/discovery_queries.yaml` 里的宽召回 query set 当成 Stage 1 输入，而不是只参考 `candidate-discovery.md` 的示例 query。至少覆盖 `freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`，用于捕捉不直接写 family office 但影响家办配置、税务、传承、币种和市场准入的线索。
+- Stage 1 目标至少形成 25 条 `candidate_map` 候选；少于 25 条时不得直接进入 source-patrol/source-sweep，必须继续扩散并记录为什么仍不足。
+- 候选发现必须覆盖至少 8 组：家办本体/SFO/MFO，私人财富/UHNW/private banking，亚洲与中东金融中心/家办税制，外汇/资本市场准入/离岸交易/MSCI/跨境流动性，税务/信托/儿童账户/赠与/传承规划，家族企业控制权/继承/治理，慈善/基金会/影响力投资，诉讼/监管/争议/声誉风险。
 - 每个 query 记录 result_count、采用/剔除理由。
+- 交付前 `--discovery-attempts` 应指向 resolved discovery attempts。required query sets 必须达到质量门最低已执行覆盖；非核心 backlog 可保留为 `backlog_optional`，但不得把未搜索 query 写成成功。
 - 不得只搜索配置源或只搜索 `family office` 字面词。
+
+候选地图和深度门：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi candidate-map \
+  --input data/raw/search_results/YYYY-MM-DD.global_fo_daily.open_search_results.jsonl \
+  --date YYYY-MM-DD \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.candidate_map.jsonl \
+  --json
+
+PYTHONPATH=. .venv/bin/python -m tools.foi check-discovery-depth \
+  --candidate-map data/run_logs/YYYY-MM-DD.global_fo_daily.candidate_map.jsonl \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.discovery_depth.json \
+  --json
+```
+
+默认深度门要求至少 25 条候选、8 个 query set、8 个打开过的 URL、4 个二跳/补证、3 个配置外来源、5 个非 `family office` 字面 query、5 条有理由剔除记录，且 `freeform_open_sprint` 至少贡献 5 条候选。它检查的是研究强度，不是最终日报质量。
 
 ## Stage 2：二跳追证
 
@@ -177,11 +234,36 @@ corroboration_notes:
 - `rejected`：日期、主体、来源或相关性不足，降级背景或剔除。
 - `pending`：还没补证完，不得进入主文。
 
-### Stage 2：配置源兜底覆盖
+## Stage 3：source-patrol 逐源巡检审计
 
-## Stage 3：source-sweep 兜底审计
+目标：真实读取配置源入口页/latest/news/insights/events 等页面，并受控跟进同域内容/栏目链接，防止漏掉高信号源，也防止“只生成 site:domain 日期 query 但没读网站”。source-patrol 在发现之后执行，不替代 Stage 1。
 
-目标：证明配置源已覆盖，防止漏掉高信号源。source-sweep 在发现之后执行，不替代 Stage 1。
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi source-patrol \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --date YYYY-MM-DD \
+  --date-text "June 16, 2026" \
+  --out data/raw/search_results/YYYY-MM-DD.global_fo_daily.source_patrol.jsonl \
+  --seen-out data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.seen.jsonl \
+  --attempts-out data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.attempts.jsonl \
+  --workers 8 \
+  --deadline-seconds 300 \
+  --json
+```
+
+执行要求：
+
+- 默认覆盖 `configs/source_weights.yaml` 全量配置源。
+- attempts JSONL 行数必须等于配置源数量。
+- 每个配置源必须有 `attempted/status/entrypoints/pages_read/followed_links/items_seen/adopted_count/excluded_count/failure_reason`。
+- `source_patrol.seen.jsonl` 必须保留每个入口页和二级跟进页实际看到的链接、标题、depth、parent_url、matched、candidate_link 和 match_reason，不能只交 items_seen 数字；`matched=true` 的栏目页只用于跟进和审计，只有 `candidate_link=true` 才能进入 raw candidates。
+- 网络失败、403、超时、不可机器读取也必须记录为 `attempted=true` 和明确 `failure_reason`，不能静默当成无相关。
+- `source_patrol.jsonl` 产出的链接只是候选入口；进入正文前仍需日期、相关性和二跳追证。
+- 正式交付前质量门必须读取 `--source-patrol-attempts`。
+
+## Stage 3b：source-sweep 日期 query 兼容兜底
+
+目标：作为 source-patrol 之外的日期 query 补充。source-sweep 不是真实逐源阅读，不得替代 source-patrol。
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
@@ -201,6 +283,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
 - 每个配置源必须有 `attempted/status/result_count/adopted_count/excluded_count/failure_reason`。
 - 正式交付前不得留下未解释的 `pending_manual_search`。
 - 配置外来源必须写入 manual results，并标记 `unconfigured_source` 或等价 boundary。
+- source-sweep 的 resolved attempts 只能证明日期 query 兜底，不得作为配置源真实巡检完成依据。
 
 逐源执行后写 `attempt_resolutions.jsonl`。每行必须有：
 
@@ -225,11 +308,11 @@ resolved attempts 缺失、pending 未清零、invalid 未清零，均不得交�
 
 常见 attempt resolution 状态包括 `success_relevant`、`success_no_relevant`、`blocked_paywall`、`not_machine_readable`。
 
-### Stage 3：配置外补漏和社交线索
+### Stage 4：配置外补漏和社交线索
 
 只搜 source-sweep 列出的域名，没有配置外开放发现；这不算完成。不得把 `source-sweep` 当成搜索引擎。配置外开放发现必须记录普通 web query、实体追踪、date anchor、LinkedIn/社交线索追证、采用/剔除理由，并把可用来源标记为 `unconfigured_source` 或等价 boundary。
 
-## Stage 4：社交和 LinkedIn 线索
+## Stage 4b：社交和 LinkedIn 线索
 
 目标：用社交 watchlist 补漏，但不把社交当事实来源。
 
@@ -262,7 +345,7 @@ site:x.com/andsimpleco "June 16, 2026"
 
 ## Stage 5：候选链路和机器校验
 
-把 Stage 1-4 采用的结果写成 raw JSONL，再进入工具链：
+把 Stage 0-4 采用的结果写成 raw JSONL，再进入工具链：
 
 ```text
 raw search_results -> research-candidates -> validate-dates -> editorial-gate -> check-brief-quality -> normalize-items -> write-items/report
@@ -295,11 +378,15 @@ PYTHONPATH=. .venv/bin/python -m tools.foi editorial-gate \
 
 ## 低产出补搜
 
-如果 gated candidates 中少于 4 条主文，不要直接写“当天信息少”。必须回到 `skills/candidate-discovery.md` 的低产出补搜模块，追加 booster，并记录在 run_log。
+如果 gated candidates 中少于 4 条严格主文，或少于 12 条可读资讯，不要直接写“当天信息少”。必须回到 `skills/candidate-discovery.md` 的低产出补搜模块，追加 booster，并记录在 run_log。
 
 ### Gate：低产出追加搜索
 
-少于 4 条主文时，至少追加 `risk_litigation_booster`、人员变动 booster、传承治理 booster、配置外开放 web booster、社交/LinkedIn booster，并把每轮 query/result_count/剔除理由写入 run_log。
+少于 4 条严格主文或少于 12 条可读资讯时，至少追加 `risk_litigation_booster`、人员变动 booster、传承治理 booster、配置外开放 web booster、社交/LinkedIn booster，并额外追加 `macro_market_structure_booster`、`estate_tax_planning_booster`、`institutional_research_booster`，把每轮 query/result_count/剔除理由写入 run_log。
+
+最终报告目标至少提供 12 条可读资讯，但不能把背景或待复核线索伪装成严格当天主文。严格日期合格的正文放入 `今日严格正文`；不足部分放入 `配置环境与财富规划信号`、`近期背景动态`、`待复核线索`，并清楚标出 `strict_main_items`、`background_items`、`rejected_items` 和 `why_no_more_strict_items`。
+
+默认情况下，低于 `--min-main-items`、`--min-readable-items` 或 `--min-candidate-items` 的日报必须 `REVISE`，不能只靠 run_log closure marker 放行。只有用户明确接受“低产出日报”时，才允许人工加 `--allow-low-output` 重跑质量门。
 
 然后运行：
 
@@ -307,8 +394,15 @@ PYTHONPATH=. .venv/bin/python -m tools.foi editorial-gate \
 PYTHONPATH=. .venv/bin/python -m tools.foi check-brief-quality \
   --gated-candidates data/processed/research_briefs/YYYY-MM-DD.global_fo_daily.gated_candidates.jsonl \
   --run-log data/run_logs/YYYY-MM-DD.global_fo_daily.source_sweep.run_log.md \
+  --source-patrol-attempts data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.attempts.jsonl \
+  --source-patrol-seen data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.seen.jsonl \
+  --source-config configs/source_weights.yaml \
+  --discovery-attempts data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.attempts.jsonl \
+  --min-source-patrol-attempts 1 \
   --out data/run_logs/YYYY-MM-DD.global_fo_daily.quality_check.json \
   --min-main-items 4 \
+  --min-readable-items 12 \
+  --min-candidate-items 25 \
   --json
 ```
 
@@ -408,6 +502,13 @@ why_it_matters_zh:
 
 正式完成至少应有：
 
+- `data/raw/search_results/<run_id>.source_patrol.jsonl`
+- `data/raw/search_results/<run_id>.open_search_results.jsonl`
+- `data/run_logs/<run_id>.candidate_map.jsonl`
+- `data/run_logs/<run_id>.discovery_depth.json`
+- `data/run_logs/<run_id>.discovery.attempts.jsonl`
+- `data/run_logs/<run_id>.source_patrol.seen.jsonl`
+- `data/run_logs/<run_id>.source_patrol.attempts.jsonl`
 - `data/run_logs/<run_id>.source_sweep.run_log.md`
 - `data/run_logs/<run_id>.source_sweep.attempts.jsonl`
 - `data/run_logs/<run_id>.attempt_resolutions.jsonl`
@@ -429,13 +530,17 @@ why_it_matters_zh:
 | 检查项 | 要求 |
 |---|---|
 | LLM 发现 | 已先做语义发现，且不是从 source-sweep 开局 |
+| discovery attempts | required query sets 已结构化记录并达到最低已执行覆盖；非核心 backlog 已标记 backlog_optional |
+| candidate map / discovery depth | 候选地图存在；`check-discovery-depth` PASS；不能用 source-patrol seen 替代开放发现 |
 | 日期 | 每条主文都有目标日发布/公告/活动/发生证据 |
 | 正文类型 | 区分 hard_news 与 research_observation |
-| source-sweep | attempts/resolved_attempts 完整，pending=0、invalid=0 |
+| source-patrol | 已真实逐源巡检配置源，attempts 行数覆盖配置源，且每行有 attempted/status/pages_read/followed_links/items_seen/adopted_count/excluded_count/failure_reason |
+| source-sweep | 仅作为日期 query 兼容兜底；attempts/resolved_attempts 完整，pending=0、invalid=0 |
 | 配置外发现 | 有普通 web query 和采用/剔除理由 |
 | 社交线索 | 已运行 watchlist，至少 5 个账号 query，有 promoted/rejected 说明 |
 | 二跳追证 | 每条主文都有 follow_up/second_hop 和 corroboration_status |
-| 低产出 | 少于 4 条主文时已跑 booster |
+| 低产出 | 少于 4 条严格主文或少于 12 条可读资讯时已跑 booster 和宽召回扩展 |
+| 信息量 | 最终报告目标至少 12 条可读资讯；不足 12 条时写明扩散完成和不足原因 |
 | 质量门 | `check-brief-quality` decision=PASS |
 | 中文 | 正文无英文摘要残留 |
 | 来源 | 每条主文都有 URL 和证据等级 |
@@ -444,6 +549,7 @@ why_it_matters_zh:
 ## 常见坑
 
 - 让 source-sweep 先跑，导致配置源变成事实围栏。
+- 用 source-sweep 代替 source-patrol，只有 site:domain 日期 query 清单，却没有真实读取配置源入口页。
 - 只搜 `family office`，漏掉 SFO、family office sector、investment arm、wealth governance、family business governance。
 - 把研究观察类文章全打成泛观点，漏掉 AI 安全、婚前协议、ADGM 架构、SFO 监管这种家办真正关心的内容。
 - 把“目标日发布”误判为“目标日发生”，或反过来把目标日发布的好线索误杀。

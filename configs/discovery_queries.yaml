@@ -1,4 +1,18 @@
 query_sets:
+  freeform_open_sprint:
+    description: 反机械流程的第一轮自然语言宽搜。先像研究员一样找“某日全球家办圈有什么值得看”，把家办直接新闻和高度相关生态信号都放入素材篮子，再交给后续门分层筛选。
+    queries:
+      - '"family office" "{date}" news'
+      - '"family offices" "{date}" "private wealth"'
+      - '"family office" "{date}" governance technology tax private markets philanthropy cybersecurity'
+      - '"family office" "{date}" "AI" OR "cybersecurity" OR "private credit"'
+      - '"family office" "{date}" "tax" OR "trust" OR "succession"'
+      - '"family office" "{date}" "conference" OR "forum" OR "roundtable"'
+      - '"private wealth" "{date}" "family office" "Asia" OR "India" OR "Singapore" OR "Hong Kong"'
+      - '"UHNW" "{date}" "family wealth" "governance" OR "philanthropy"'
+      - '"multi-family office" "{date}" hires OR appoints OR expands OR platform'
+      - '"single family office" "{date}" exemption OR framework OR regulation'
+
   batch0_family_capital_ecosystem_en:
     description: 研究员式日报的 batch0 开放发现入口。目标是先打开“家族资本生态”，不能只从 family office 字面词开局；后续再按家办相关性、日期和证据强度筛选。
     queries:
@@ -66,6 +80,10 @@ query_sets:
       - 'site:wealthbriefing.com "{date}" "family office"'
       - 'site:wealthbriefingasia.com "{date}" "family office"'
       - 'site:asianprivatebanker.com "{date}" "family office"'
+      - 'site:globalprivatebanker.net "{date}" "family office"'
+      - 'site:globalprivatebanker.net "{date}" "multi-family office"'
+      - 'site:caproasia.com "{date}" "family office"'
+      - 'site:caproasia.com "{date}" "private wealth"'
       - 'site:campdenwealth.com "{date}" "family office"'
       - 'site:privatebankerinternational.com "{date}" "family office"'
       - 'site:famcap.com "{date}" "family office"'
@@ -81,6 +99,10 @@ query_sets:
       - 'site:wealthbriefing.com "{date}"'
       - 'site:wealthbriefingasia.com "{date}"'
       - 'site:asianprivatebanker.com "{date}"'
+      - 'site:globalprivatebanker.net "{date}"'
+      - 'site:caproasia.com "{date}"'
+      - 'site:thefopro.com "{date}"'
+      - 'site:familyofficemag.com "{date}"'
       - 'site:campdenwealth.com "{date}"'
       - 'site:privatebankerinternational.com "{date}"'
       - 'site:famcap.com "{date}"'
@@ -98,6 +120,7 @@ query_sets:
     queries:
       - 'site:familybusinessmagazine.com "{date}" succession'
       - 'site:familybusinessmagazine.com "{date}" "family business"'
+      - 'site:familybusinessmagazine.com "{date}" "family office"'
       - 'site:familybusiness.org "{date}" succession'
       - 'site:familybusiness.org "{date}" governance'
       - 'site:famcap.com "{date}" succession'
@@ -108,8 +131,152 @@ query_sets:
     queries:
       - 'site:privateequityinternational.com "{date}" "family office"'
       - 'site:wealthmanagement.com "{date}" "private wealth"'
+      - 'site:caproasia.com "{date}" "asset allocation"'
+      - 'site:asianinvestor.net "{date}" "family office"'
       - 'site:finews.asia "{date}" "private banking"'
       - 'site:spearswms.com "{date}" "wealth management"'
+      - 'site:outlookbusiness.com "{date}" "family offices"'
+      - 'site:vccircle.com "{date}" "family office"'
+      - 'site:inc42.com "{date}" "family office"'
+      - 'site:yourstory.com "{date}" "family office"'
+
+  emerging_market_family_office_vc_en:
+    description: 新兴市场家办进入创投、与 VC 同场竞争、耐心资本和退出逻辑发现。用于捕捉印度、东南亚、中东、非洲等普通商业媒体里的访谈型家办投资内容，避免只从欧美垂直源或 family office 字面硬新闻开局。
+    queries:
+      - '"family offices" "VCs" "{date}"'
+      - '"family offices compete with VCs" "{date}"'
+      - '"family office" "venture capital" "{date}" "India"'
+      - '"family office" "startup" "{date}" "India"'
+      - '"family office" "patient capital" "{date}"'
+      - '"family office" "exit" "VC" "{date}"'
+      - '"family office" "entry" "exit" "{date}"'
+      - '"Sahu Group" "family office" "{date}"'
+      - '"Swadharma Source Ventures" "{date}"'
+      - 'site:outlookbusiness.com "{date}" "family offices"'
+      - 'site:outlookbusiness.com "{date}" "family office" "VC"'
+      - 'site:vccircle.com "{date}" "family office"'
+      - 'site:inc42.com "{date}" "family office"'
+      - 'site:yourstory.com "{date}" "family office"'
+
+  private_wealth_macro_en:
+    description: 私人财富和高净值宏观环境发现。用于捕捉不直接写 family office、但影响家办资产配置、跨境交易、币种和市场准入的日期命中线索。
+    queries:
+      - '"private wealth" "{date}" "Asia"'
+      - '"wealth management" "{date}" "Asia"'
+      - '"UHNW" "{date}" "wealth management"'
+      - '"high net worth" "{date}" "wealth planning"'
+      - '"private banking" "{date}" "family"'
+      - '"cross-border wealth" "{date}"'
+      - '"offshore transactions" "{date}" "wealth"'
+      - '"currency trading" "{date}" "wealth management"'
+      - 'site:caproasia.com "{date}"'
+      - 'site:asianinvestor.net "{date}" "wealth"'
+      - 'site:hubbis.com "{date}" "private wealth"'
+      - 'site:advisorperspectives.com "{date}" "wealth"'
+      - 'site:centralbanking.com "{date}" "currency"'
+      - 'site:fsb.org "{date}" "financial stability"'
+
+  estate_tax_planning_en:
+    description: 税务、信托、儿童账户、赠与和代际财富规划发现。用于捕捉高净值家庭和家办传承治理观察。
+    queries:
+      - '"estate planning" "{date}" "family office"'
+      - '"wealth transfer" "{date}" "family"'
+      - '"children account" "{date}" "wealth"'
+      - '"minor account" "{date}" "wealth planning"'
+      - '"gift tax" "{date}" "wealth planning"'
+      - '"trust planning" "{date}" "family wealth"'
+      - '"succession planning" "{date}" "private wealth"'
+      - 'site:ubs.com "{date}" "estate planning"'
+      - 'site:jpmorgan.com "{date}" "wealth planning"'
+      - 'site:privatebank.jpmorgan.com "{date}" "wealth planning"'
+      - 'site:irs.gov "{date}" "estate" "account"'
+      - 'site:treasury.gov "{date}" "wealth" "account"'
+      - 'site:icemiller.com "{date}" "family office"'
+      - 'site:actecfoundation.org "{date}" "family office"'
+      - 'site:juliusbaer.com "{date}" "wealth planning"'
+      - 'site:pictet.com "{date}" "wealth planning"'
+
+  regional_market_structure_en:
+    description: 亚洲和中东金融中心、外汇制度、离岸交易、家办税制和市场准入发现。先作为候选或背景收录，再按家办相关性和日期硬门降级。
+    queries:
+      - '"family office" "{date}" "Hong Kong"'
+      - '"family office" "{date}" "Singapore"'
+      - '"family office" "{date}" "Malaysia"'
+      - '"family office" "{date}" "Dubai"'
+      - '"family office" "{date}" "Abu Dhabi"'
+      - '"single family office" "{date}" "tax incentive"'
+      - '"offshore transactions" "{date}" "Korea"'
+      - '"24-hour currency trading" "{date}" "Korea"'
+      - '"MSCI developed market" "{date}" "Korea"'
+      - '"financial stability" "{date}" "family office"'
+      - '"capital market access" "{date}" "wealth management"'
+      - 'site:hkma.gov.hk "{date}" "family office"'
+      - 'site:investhk.gov.hk "{date}" "family office"'
+      - 'site:familyofficehk.gov.hk "{date}"'
+      - 'site:mas.gov.sg "{date}" "single family office"'
+      - 'site:sc.com.my "{date}" "family office"'
+      - 'site:bnm.gov.my "{date}" "family office"'
+      - 'site:forestcitycgpv.com "{date}" "family office"'
+      - 'site:investmalaysia.gov.my "{date}" "single family office"'
+      - 'site:adgm.com "{date}" "family office"'
+      - 'site:difc.ae "{date}" "family office"'
+      - 'site:alpadis.com "{date}" "family office"'
+      - 'site:cavenwellgroup.com "{date}" "family office"'
+      - 'site:mofe.go.kr "{date}" "offshore transactions"'
+      - 'site:bok.or.kr "{date}" "currency trading"'
+      - 'site:krx.co.kr "{date}" "MSCI"'
+
+  institutional_research_en:
+    description: 私人银行、家办报告和机构研究发现。报告类通常进研究观察或背景，必须保留发布日期并避免误写成当天事件。
+    queries:
+      - 'site:ubs.com "{date}" "global family office"'
+      - 'site:ubs.com "{date}" "family office report"'
+      - 'site:northerntrust.com "{date}" "family office"'
+      - 'site:bbh.com "{date}" "family office"'
+      - 'site:bofa.com "{date}" "family office"'
+      - 'site:jpmorgan.com "{date}" "family office"'
+      - 'site:privatebank.jpmorgan.com "{date}" "family office"'
+      - 'site:juliusbaer.com "{date}" "family office"'
+      - 'site:pictet.com "{date}" "family office"'
+      - 'site:lombardodier.com "{date}" "family office"'
+      - 'site:hsbcprivatebank.com "{date}" "family office"'
+      - 'site:db.com "{date}" "family office"'
+      - 'site:citi.com "{date}" "family office"'
+      - 'site:citigroup.com "{date}" "family office"'
+      - 'site:morganstanley.com "{date}" "family office"'
+      - 'site:goldmansachs.com "{date}" "family office"'
+      - 'site:cerulli.com "{date}" "family office"'
+      - 'site:pwc.com "{date}" "family office"'
+      - 'site:ey.com "{date}" "family office"'
+      - 'site:deloitte.com "{date}" "family office"'
+      - 'site:familybusinessmagazine.com "{date}" "family office report"'
+      - 'site:campdenwealth.com "{date}" "family office report"'
+      - 'site:thefopro.com "{date}" "family office"'
+
+  private_banking_people_moves_en:
+    description: 私人银行和财富管理人事变动发现。用于捕捉 private banker 加入 MFO/SFO、私人银行重组和高净值团队调整。
+    queries:
+      - 'site:globalprivatebanker.net "{date}" "joins"'
+      - 'site:globalprivatebanker.net "{date}" "appoints"'
+      - 'site:globalprivatebanker.net "{date}" "private banker"'
+      - 'site:asianprivatebanker.com "{date}" "joins"'
+      - 'site:asianprivatebanker.com "{date}" "private banker"'
+      - 'site:finews.asia "{date}" "private banker"'
+      - 'site:citywire.com "{date}" "private banker" "family office"'
+      - '"private banker" "{date}" "multi-family office"'
+      - '"private banker" "{date}" "family office"'
+      - '"wealth management" "{date}" "family office" "appointment"'
+
+  family_office_events_en:
+    description: 家办会议和论坛信号。只作为线索池；speaker/agenda 默认不得直接进主文，必须追证人物、机构或政策事实。
+    queries:
+      - 'site:marketsgroup.org "{date}" "family office"'
+      - 'site:prestelandpartner.com "{date}" "family office"'
+      - 'site:conference-board.org "{date}" "family office"'
+      - 'site:fleming.events "{date}" "family office"'
+      - '"family office forum" "{date}" "Asia"'
+      - '"private wealth forum" "{date}" "family office"'
+      - '"family office" "{date}" "speaker" "agenda"'
 
   press_release_sources_en:
     description: 公司公告和新闻稿分发源，用于发现家族企业董事会变动、传承、收购、控股变化和官方任命信息。
@@ -269,6 +436,10 @@ query_sets:
       - family office venture capital
       - family office real estate investment
       - family office alternative investments
+      - family offices compete with VCs
+      - family office patient capital
+      - family office startup investment India
+      - family office entry exit VC
 
   broad_zh:
     description: 中文广域发现查询。

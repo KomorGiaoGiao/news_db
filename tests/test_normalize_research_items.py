@@ -42,7 +42,9 @@ def test_normalize_research_items_builds_event_level_record(tmp_path):
 
     items = list(read_jsonl(out))
     assert count == 1
-    assert items[0]["item_id"] == "2026-07-02-asianprivatebanker-com-two-ubs-private-bankers-join-singapore-multi-family-office"
+    assert items[0]["item_id"].startswith(
+        "2026-07-02-asianprivatebanker-com-two-ubs-private-bankers-join-singapore-multi-family-office-"
+    )
     assert items[0]["headline_zh"] == "两名 UBS 私人银行家加入新加坡多家办 HP Wealth Management"
     assert items[0]["category"] == "personnel_change"
     assert items[0]["event"]["type"] == "personnel_move"
@@ -155,3 +157,22 @@ def test_normalize_research_items_maps_tax_and_philanthropy_categories(tmp_path)
 
     event_types = [item["event"]["type"] for item in read_jsonl(out)]
     assert event_types == ["tax_residency_citizenship", "philanthropy_foundation"]
+
+
+def test_normalize_research_items_item_id_avoids_same_source_collision(tmp_path):
+    input_path = tmp_path / "candidates.jsonl"
+    out = tmp_path / "items.jsonl"
+    same_url = "https://www.fundssociety.com/en/news/private-banking/family-office-update/"
+    write_jsonl(
+        input_path,
+        [
+            _candidate(source_url=same_url, title_zh="Funds Society 税务规划观察", category="tax_residency_citizenship"),
+            _candidate(source_url=same_url, title_zh="Funds Society 财富管理平台观察", category="industry_infrastructure"),
+        ],
+    )
+
+    normalize_research_items(str(input_path), str(out))
+
+    item_ids = [item["item_id"] for item in read_jsonl(out)]
+    assert len(item_ids) == 2
+    assert len(set(item_ids)) == 2

@@ -1,7 +1,18 @@
 tools:
+  - name: discovery-attempts
+    command: python -m tools.foi discovery-attempts
+    purpose: 把 discovery_queries.yaml 的开放发现 query sets 展开为结构化 attempts，供 agent/live search 填写 result_count/adopted/excluded/status，防止只在 run_log 写 marker 冒充广度搜索。
+    inputs: [date, date_text, discovery_queries.yaml]
+    outputs: [data/run_logs/*.discovery.attempts.jsonl]
+    scope: research_daily
+    guardrails:
+      - Stage 1 开放发现必须先生成 discovery attempts，再用 resolve-discovery-attempts 回填核心 query 的 live search 结果；run_log 文本不能单独作为广度证明。
+      - required query sets 至少包括 freeform_open_sprint、batch0、private_wealth_macro、estate_tax_planning、regional_market_structure、institutional_research、private_banking_people_moves、family_office_events。
+      - 正式交付前 required query sets 必须达到质量门要求的已执行覆盖；非核心 query 可标记 backlog_optional，但不得假装已搜索。
+
   - name: source-sweep
     command: python -m tools.foi source-sweep
-    purpose: 按配置源逐个生成日期定向 source sweep query，并把 manual/open web 结果规范化为 raw search_results JSONL；这是保底覆盖工具，不是全网搜索器。
+    purpose: 按配置源逐个生成日期定向 source sweep query，并把 manual/open web 结果规范化为 raw search_results JSONL；这是兼容兜底工具，不是真实逐源巡检。
     inputs: [date_text, source_weights.yaml, optional_manual_results.jsonl]
     outputs: [data/raw/search_results/*.source_sweep.jsonl, data/run_logs/*.run_log.md, data/run_logs/*.attempts.jsonl]
     scope: research_daily
@@ -12,8 +23,22 @@ tools:
       - 必须另有开放 web/分类 query/实体追踪等配置外发现记录。
       - source-sweep 负责覆盖检查和规范化，不负责绕过付费墙或自动抓取不可访问页面。
       - 没有 manual_results 时也应生成 query 清单和 run_log，供 agent 按源逐个搜索。
-      - attempts JSONL 是机器可读覆盖证明；每个配置源必须有 attempted/status/result_count/adopted_count/excluded_count/failure_reason。
+      - attempts JSONL 只能证明日期 query 清单已生成或人工结果已归一化；不能单独证明配置源被真实读取。
       - 新闻稿、法律摘要、会议 agenda、LinkedIn、基金会数据库等新来源只扩大线索面；是否进主文仍由日期、事件具体性、证据等级和二跳追证决定。
+
+  - name: source-patrol
+    command: python -m tools.foi source-patrol
+    purpose: 真实逐源巡检 source_weights.yaml 中的配置源入口页/latest/news/insights 页面，抽取最新链接并生成 items_seen/adopted/excluded/failure 的机器记录；这是真实逐源巡检，也是配置源覆盖的主证明。
+    inputs: [date, date_text, source_weights.yaml]
+    outputs: [data/raw/search_results/*.source_patrol.jsonl, data/run_logs/*.source_patrol.seen.jsonl, data/run_logs/*.source_patrol.attempts.jsonl]
+    scope: research_daily
+    guardrails:
+      - 每个配置源都必须生成一条 attempt；网络失败、403、超时也必须记录为 attempted=true/status=failed/failure_reason。
+      - 不得用 source-sweep 的 site:domain 日期 query 代替 source-patrol。
+      - 每个 attempt 必须包含 entrypoints、pages_read、followed_links、items_seen、adopted_count、excluded_count、status。
+      - seen JSONL 必须记录每个入口页和二级跟进页实际看到的链接、标题、depth、parent_url、matched、candidate_link 和 match_reason，方便审计“读到了啥”。
+      - 可设置 deadline；到点未完成的源也必须写 failed attempt，不能静默缺行。
+      - 抽取到的链接只是候选入口；进入日报前仍需日期校验、相关性判断和二跳追证。
 
   - name: search-news
     command: python -m tools.search_news
@@ -38,6 +63,40 @@ tools:
       - 正式日报交付前不得留下未解释的 pending_manual_search。
       - result_count 不可机器读取时，用 not_machine_readable，并在 failure_reason 或 notes 写清原因。
       - success_relevant 必须能追到 adopted URL 或后续 raw search_results 记录。
+
+  - name: resolve-discovery-attempts
+    command: python -m tools.foi resolve-discovery-attempts
+    purpose: 把 discovery-attempts 的 pending_live_search 行与 agent/live search 后的结果 JSONL 合并，生成可审计的开放发现覆盖状态。
+    inputs: [data/run_logs/*.discovery.attempts.jsonl, data/run_logs/*.discovery.resolutions.jsonl]
+    outputs: [data/run_logs/*.discovery.resolved_attempts.jsonl]
+    scope: research_daily
+    guardrails:
+      - 允许状态只有 success_relevant、success_no_relevant、failed、blocked_paywall、not_machine_readable、backlog_optional、pending_live_search。
+      - success_relevant 必须有 adopted_count >= 1，并应能追到 adopted URL 或后续 raw search_results 记录。
+      - backlog_optional 只能用于非核心 backlog；必须写 notes，不能用来逃避 required query sets 的最低覆盖。
+      - 质量门检查 required query sets 的已执行覆盖，而不是要求 365 条开放 query 全部执行。
+
+  - name: candidate-map
+    command: python -m tools.foi candidate-map
+    purpose: 把开放搜索 raw results 整理成可审计候选地图，记录候选/剔除、query_set、来源边界、日期证据、是否打开 URL 和二跳状态。
+    inputs: [data/raw/search_results/*.jsonl, date]
+    outputs: [data/run_logs/*.candidate_map.jsonl]
+    scope: research_daily
+    guardrails:
+      - candidate map 是开放发现阶段的研究账本，不是最终日报。
+      - 每条 rejected 必须有 rejection_reason；每条 candidate 应保留 query/query_set/source/boundary/date_evidence。
+      - source-patrol/source-sweep 前必须先形成候选地图；不能用 source-patrol seen 代替开放发现候选地图。
+
+  - name: check-discovery-depth
+    command: python -m tools.foi check-discovery-depth
+    purpose: 在 source-patrol 和日报质量门之前检查开放研究深度，防止 agent 用 query 清单或配置源巡检冒充研究。
+    inputs: [data/run_logs/*.candidate_map.jsonl]
+    outputs: [data/run_logs/*.discovery_depth.json]
+    scope: research_daily
+    guardrails:
+      - 默认至少 25 条候选、8 个 query set、8 个 opened URL、4 个二跳/补证、3 个配置外来源、5 个非 family office 字面 query、5 条带理由剔除，且 freeform_open_sprint 至少贡献 5 条候选。
+      - REVISE 时不得进入 source-patrol 后续日报链路，必须补开放搜索和二跳追证。
+      - 该门检查研究强度；check-brief-quality 检查最终日报质量，两者不可互相替代。
 
   - name: social-watchlist
     command: python -m tools.foi social-watchlist
@@ -90,14 +149,17 @@ tools:
 
   - name: check-brief-quality
     command: python -m tools.foi check-brief-quality
-    purpose: 交付前检查低产出日报和候选二跳追证，防止 agent 主文太少或只有单一来源就直接 PASS。
-    inputs: [data/processed/research_briefs/*.gated_candidates.jsonl, data/run_logs/*.run_log.md]
+    purpose: 交付前检查低产出日报、候选二跳追证和 source-patrol 真实逐源巡检，防止 agent 主文太少或没有读配置源就直接 PASS。
+    inputs: [data/processed/research_briefs/*.gated_candidates.jsonl, data/run_logs/*.run_log.md, data/run_logs/*.source_patrol.attempts.jsonl, data/run_logs/*.source_patrol.seen.jsonl, data/run_logs/*.discovery.attempts.jsonl]
     outputs: [data/run_logs/*.quality_check.json]
     scope: research_daily
     guardrails:
       - 低产出日报必须触发追加搜索，而不是直接解释“当天信息少”。
+      - 默认低于 min-main/min-readable/min-candidate 阈值时不得 PASS；只有明确人工接受时才可使用 --allow-low-output。
       - 主文少于阈值时，run_log 必须包含 risk_litigation_booster、people_moves_booster、succession_governance_booster、unconfigured_open_web_booster、social_linkedin_booster 中的追加批次记录。
       - 每条主文候选必须有 follow_up_queries 或 second_hop_queries，并记录 corroboration_status。
+      - 必须传入 --source-patrol-attempts 和 --source-patrol-seen；没有逐源巡检 attempts/seen 的日报不得 PASS。
+      - 必须传入 --discovery-attempts；开放发现 attempts 缺失或 required query sets 已执行覆盖不足时不得 PASS。
       - check-brief-quality 返回 REVISE 时不得交付日报，必须补搜、补证或明确降级候选后重跑。
 
   - name: write-items
@@ -117,15 +179,3 @@ tools:
       - report 输入应使用 gated candidates。
       - 英文候选正文不得直接进入报告；agent 应按 skills/cn-humanizer.md 翻译模式补 what_happened_zh / why_it_matters_zh。
       - renderer 优先使用 *_zh 字段；缺少自然中文时只给出中文质量门提示，不替 agent 硬翻译。
-
-  - name: run-strict-daily
-    command: python -m tools.foi run strict-daily
-    purpose: 兼容性快速编排候选、日期校验、编辑硬门、结构化、入库和中文日报；不替代研究员式日报的开放发现、attempt resolution 和质量检查。
-    inputs: [date, optional_search_results]
-    outputs: [candidates.jsonl, validated_candidates.jsonl, gated_candidates.jsonl, items.jsonl, report.md, intel.db.research_items, data/run_logs/*.run_log.md]
-    scope: research_daily
-    guardrails:
-      - 研究员式日报正式交付前仍必须另跑 source-sweep/resolve-attempts、配置外开放发现记录和 check-brief-quality。
-      - 默认先收集当天发布内容，再分类；不要从一个窄主题直接生成一条资讯。
-      - 配置源是优先级，不是围栏；发现配置外来源时，按证据等级和事件质量判断。
-      - background_signal、列表页、活动页、奖项页、泛泛观点、产品营销默认不能进入主文。

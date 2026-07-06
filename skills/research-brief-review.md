@@ -16,9 +16,13 @@
 
 - 是否存在 `data/run_logs/<run_id>.run_log.md` 或等价记录？
 - `run_log` 是否列出 query、结果数、失败源、采用/剔除理由？
+- 是否存在 `data/run_logs/<run_id>.discovery.attempts.jsonl`，且 required query sets 都已 attempted、无 pending_live_search？
 - raw search、candidates、validated candidates、items、report、DB 数量是否能对上？
 - 是否存在 gated candidates，且 report、items、DB 都使用 gated candidates？
 - 是否存在 `data/run_logs/<run_id>.quality_check.json`，且 `decision=PASS`？
+- 是否存在 `data/run_logs/<run_id>.source_patrol.attempts.jsonl`，且每个配置源都有 attempted/status/pages_read/followed_links/items_seen/adopted_count/excluded_count/failure_reason？
+- 是否存在 `data/run_logs/<run_id>.source_patrol.seen.jsonl`，能看到每个入口页和二级跟进页实际读到的 title/url/depth/parent_url/matched/candidate_link/match_reason？
+- `foi check-brief-quality` 是否传入了 `--source-patrol-attempts`？
 - 如果主文少于 4 条，是否已经补跑低产出 booster，并在 run_log 记录 query、结果数、采用/剔除理由？
 - 每条主文是否有 `follow_up_queries` / `second_hop_queries` 和 `corroboration_status`？
 - `date_eligible_for_daily_main` 和最终 `eligible_for_daily_main` 是否分开？
@@ -40,7 +44,7 @@
 - 是否删掉了弱相关 SEO 或泛泛观点文？
 - 是否把配置源当成优先级而不是边界？配置外好线索不能因来源陌生直接丢掉。
 - 是否把配置内弱文章误放进主文？来源优先级不能替代新闻价值判断。
-- 是否有配置外开放发现记录？只搜 `source-sweep` 列出的域名不可放行。
+- 是否有配置外开放发现记录？只搜 `source-sweep` 列出的域名不可放行；没有 `source-patrol` 真实逐源巡检也不可放行。
 - 配置外 query 是否记录了结果数、采用/剔除理由和来源 boundary？
 - 是否运行了 `foi social-watchlist` 并记录至少 5 个 high/medium priority X/Twitter handle 的 `site:x.com/<handle>` query？
 - X/Twitter 结果是否仍标为 `social_signal_only`，没有未经补证进入主文？
@@ -89,8 +93,8 @@
 - 是否已经按 `skills/daily-brief-format.md` 检查最终 Markdown？
 - 是否没有空栏目？没有内容的栏目应省略。
 - 每条主文是否显式包含 `**要点**`、`**为什么值得关注**`、`**证据与日期**` 和 `**来源**`？
-- 背景或降级线索是否显式包含 `**处理口径**`，而不是混入正式主文？
-- 如果 run_log 里有强线索被日期不匹配、付费墙、社交未补证或旧案原因剔除，日报是否有 `背景线索与降级说明`？
+- 背景或降级线索是否只进入背景观察区：允许 `background_curated`，或普通 `background` 且 `score >= 5`、`date_status != unclear`、中文摘要完整、有来源 URL；是否显式包含 `**处理口径**`，而不是混入正式主文？
+- 如果 run_log 里有强线索被日期不匹配、付费墙、社交未补证或旧案原因剔除，日报是否只收录符合背景门槛的观察项，而不是把降级清单整段倒进正文？
 - 标题是否结构化，能表达判断，而不是只翻译原标题？
 - 如果候选原文是英文，是否按 `skills/cn-humanizer.md` 翻译模式补了 `what_happened_zh` / `why_it_matters_zh`，而不是让报告直接复制英文摘要？
 - 中文正文是否像人写的：少套话、少翻译腔，不用“具有重要意义”“未来可期”这类空话？
@@ -104,6 +108,7 @@
 | 分类不清、标题弱、解释不足 | 优先修正 |
 | 正文残留英文摘要，或缺少自然中文 `*_zh` 字段 | 不可放行，先补中文 |
 | 只有少量信息 | 不可直接放行；先跑低产出 booster 和 `foi check-brief-quality`，PASS 后再说明当天信息稀少 |
+| 低于质量门数量阈值 | 默认不可放行；只有用户明确接受低产出日报时才可用 `--allow-low-output` |
 | 没有 `data/run_logs/<run_id>.run_log.md` 或候选链路 | 不可放行，先补记录 |
 | 主文含 background_signal 或营销/列表内容 | 降级后再交付 |
 | `foi check-brief-quality` 返回 REVISE | 不可放行，先补搜、补证或降级 |

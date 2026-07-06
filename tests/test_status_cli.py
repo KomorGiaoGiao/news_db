@@ -6,7 +6,7 @@ import sys
 from tools.common.db import initialize_database
 
 
-def test_foi_status_reports_runs_failures_and_claim_backlog(tmp_path):
+def test_foi_status_reports_runs_and_failures(tmp_path):
     db = tmp_path / "intel.db"
     initialize_database(db)
     with sqlite3.connect(db) as conn:
@@ -32,17 +32,6 @@ def test_foi_status_reports_runs_failures_and_claim_backlog(tmp_path):
                     '2026-07-02T01:00:00Z', '2026-07-02T01:01:00Z')
             """
         )
-        conn.execute(
-            """
-            INSERT INTO claims
-              (claim_id, run_id, article_id, claim_type, claim_text, evidence_level,
-               verification_status, allowed_wording_zh, allowed_wording_en, review_status,
-               created_at, updated_at)
-            VALUES ('c1', 'bad-run', 'a1', 'fraud', 'Claim', 'D', 'unverified',
-                    '据报道，尚未获得独立确认', 'reported; unconfirmed',
-                    'needs_human_review', '2026-07-02T01:00:00Z', '2026-07-02T01:00:00Z')
-            """
-        )
 
     completed = subprocess.run(
         [sys.executable, "-m", "tools.foi", "status", "--db", str(db), "--json"],
@@ -58,4 +47,4 @@ def test_foi_status_reports_runs_failures_and_claim_backlog(tmp_path):
     assert payload["failed_runs"] == 1
     assert payload["failed_tasks"] == 1
     assert payload["failure_rate"] == 0.5
-    assert payload["sensitive_claim_backlog"] == 1
+    assert "sensitive_claim_backlog" not in payload

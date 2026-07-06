@@ -22,16 +22,12 @@ def test_init_db_creates_required_tables_and_sources(tmp_path):
         "pipeline_runs",
         "pipeline_tasks",
         "articles",
-        "events",
-        "claims",
-        "claim_sources",
-        "entities",
-        "event_entities",
         "sources",
-        "event_sources",
         "tool_failures",
         "audit_log",
+        "manual_sources",
+        "research_items",
     }
     assert expected.issubset(tables)
+    assert not {"events", "claims", "claim_sources", "entities", "event_entities", "event_sources"} & tables
     assert source_count >= 6
-

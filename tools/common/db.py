@@ -52,89 +52,6 @@ CREATE TABLE IF NOT EXISTS articles (
   UNIQUE(url)
 );
 
-CREATE TABLE IF NOT EXISTS events (
-  event_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  article_id TEXT NOT NULL,
-  event_type TEXT NOT NULL,
-  event_date TEXT,
-  title TEXT,
-  summary TEXT NOT NULL,
-  family_name TEXT,
-  family_office_name TEXT,
-  evidence_level TEXT NOT NULL,
-  confidence REAL NOT NULL,
-  sensitivity TEXT NOT NULL,
-  is_sensitive INTEGER NOT NULL DEFAULT 0,
-  review_status TEXT NOT NULL,
-  extraction_notes TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  FOREIGN KEY(article_id) REFERENCES articles(article_id)
-);
-
-CREATE TABLE IF NOT EXISTS event_sources (
-  event_id TEXT NOT NULL,
-  url TEXT NOT NULL,
-  article_id TEXT,
-  evidence_level TEXT,
-  PRIMARY KEY(event_id, url)
-);
-
-CREATE TABLE IF NOT EXISTS entities (
-  entity_id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  normalized_name TEXT NOT NULL,
-  entity_type TEXT NOT NULL,
-  aliases_json TEXT NOT NULL DEFAULT '[]',
-  countries_json TEXT NOT NULL DEFAULT '[]',
-  first_seen_at TEXT NOT NULL,
-  last_seen_at TEXT NOT NULL,
-  confidence REAL NOT NULL DEFAULT 0.5,
-  UNIQUE(normalized_name, entity_type)
-);
-
-CREATE TABLE IF NOT EXISTS event_entities (
-  event_id TEXT NOT NULL,
-  entity_id TEXT NOT NULL,
-  role TEXT NOT NULL,
-  PRIMARY KEY(event_id, entity_id, role)
-);
-
-CREATE TABLE IF NOT EXISTS claims (
-  claim_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  article_id TEXT NOT NULL,
-  event_id TEXT,
-  claim_type TEXT NOT NULL,
-  claim_text TEXT NOT NULL,
-  subject_entities_json TEXT NOT NULL DEFAULT '[]',
-  source_urls_json TEXT NOT NULL DEFAULT '[]',
-  evidence_level TEXT NOT NULL,
-  verification_status TEXT NOT NULL,
-  allowed_wording_zh TEXT NOT NULL,
-  allowed_wording_en TEXT NOT NULL,
-  review_status TEXT NOT NULL,
-  do_not_publish INTEGER NOT NULL DEFAULT 0,
-  notes TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS claim_sources (
-  claim_id TEXT NOT NULL,
-  article_id TEXT NOT NULL,
-  url TEXT NOT NULL,
-  support_type TEXT NOT NULL,
-  quote TEXT,
-  quote_start INTEGER,
-  quote_end INTEGER,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY(claim_id, article_id, url),
-  FOREIGN KEY(claim_id) REFERENCES claims(claim_id),
-  FOREIGN KEY(article_id) REFERENCES articles(article_id)
-);
-
 CREATE TABLE IF NOT EXISTS pipeline_tasks (
   task_id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,
@@ -223,10 +140,6 @@ CREATE TABLE IF NOT EXISTS research_items (
 
 CREATE INDEX IF NOT EXISTS idx_articles_domain ON articles(domain);
 CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at);
-CREATE INDEX IF NOT EXISTS idx_events_event_type ON events(event_type);
-CREATE INDEX IF NOT EXISTS idx_events_review_status ON events(review_status);
-CREATE INDEX IF NOT EXISTS idx_claims_review_status ON claims(review_status);
-CREATE INDEX IF NOT EXISTS idx_entities_normalized_name ON entities(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_pipeline_tasks_run_status ON pipeline_tasks(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_manual_sources_run_id ON manual_sources(run_id);
 CREATE INDEX IF NOT EXISTS idx_research_items_target_date ON research_items(target_date);
@@ -284,7 +197,6 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
 def initialize_database(db_path: str | Path) -> None:
     with connect(db_path) as conn:
         conn.executescript(DDL)
-        _ensure_column(conn, "claims", "do_not_publish", "INTEGER NOT NULL DEFAULT 0")
         conn.executemany(
             """
             INSERT INTO sources
@@ -298,14 +210,6 @@ def initialize_database(db_path: str | Path) -> None:
             """,
             DEFAULT_SOURCES,
         )
-
-
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-    if column not in columns:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-
-
 def record_pipeline_run(
     conn: sqlite3.Connection,
     run_id: str,

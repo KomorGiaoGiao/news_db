@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 from urllib.parse import urlparse
 
@@ -88,9 +89,24 @@ def research_item_from_candidate(record: dict) -> dict:
 def item_id(record: dict) -> str:
     date_part = record.get("target_date") or record.get("published_date") or record.get("event_date") or "undated"
     domain = domain_name(record.get("source_url") or "") or "source"
-    slug_source = record.get("source_url") or record.get("title_zh") or record.get("title") or "item"
-    slug = slugify(slug_tail(slug_source) or record.get("title_zh") or "item")
-    return f"{date_part}-{slugify(domain)}-{slug}"[:180].strip("-")
+    title = record.get("title_zh") or record.get("title") or "item"
+    slug_source = record.get("source_url") or title
+    slug = slugify(slug_tail(slug_source) or title)
+    identity = "|".join(
+        str(record.get(key) or "")
+        for key in (
+            "source_url",
+            "title_zh",
+            "title",
+            "category",
+            "event_action",
+            "event_date",
+            "published_date",
+        )
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:8]
+    base = f"{date_part}-{slugify(domain)}-{slug}"[:171].strip("-")
+    return f"{base}-{digest}".strip("-")
 
 
 def slug_tail(value: str) -> str:

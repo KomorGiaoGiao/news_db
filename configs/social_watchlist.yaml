@@ -29,6 +29,15 @@ watchlists:
           - asia_private_banking
           - personnel_moves
           - wealth_management_news
+      - handle: Caproasia
+        name: Caproasia
+        category: private_wealth_vertical_media
+        priority: high
+        use_for:
+          - asia_private_wealth
+          - private_banking_news
+          - macro_allocation_signal
+        notes: Useful for Asia private wealth and wealth-management leads; corroborate with official or primary sources before use.
       - handle: CampdenWealth
         name: Campden Wealth
         category: vertical_media
@@ -188,6 +197,30 @@ watchlists:
           - india_family_office
           - private_capital
           - family_business_network
+      - handle: AsianInvestor
+        name: AsianInvestor
+        category: institutional_investor_media
+        priority: medium
+        use_for:
+          - asia_asset_owner_allocation
+          - private_markets
+          - macro_allocation_signal
+      - handle: AIWealth_net
+        name: AsianInvestor Wealth
+        category: private_wealth_vertical_media
+        priority: medium
+        use_for:
+          - asia_private_wealth
+          - wealth_management_news
+          - family_office_adjacent_signal
+      - handle: hubbisnews
+        name: Hubbis
+        category: private_wealth_vertical_media
+        priority: high
+        use_for:
+          - asia_private_wealth
+          - private_banking_news
+          - family_office_events
       - handle: PwC_IN
         name: PwC India
         category: professional_services
@@ -196,6 +229,24 @@ watchlists:
           - india_family_business
           - succession_governance
           - family_office_reports
+      - handle: Fopromedia
+        name: FO Pro
+        category: family_office_media
+        priority: medium
+        use_for:
+          - family_office_news
+          - family_office_operations
+          - principal_interviews
+        notes: Family-office professional media account; use as lead discovery only.
+      - handle: familyofficemag
+        name: Family Office Magazine
+        category: family_office_media
+        priority: medium
+        use_for:
+          - family_office_news
+          - family_office_events
+          - lifestyle_and_collectibles_signal
+        notes: Often includes events and lifestyle/collectibles content; require stronger corroboration for main brief use.
 
   x_private_banks_and_service_providers:
     description: 私人银行、信托、行政和服务商账号；用于发现报告、任命、监管和产品线索。
@@ -231,6 +282,22 @@ watchlists:
         use_for:
           - trust_services
           - private_office_awards
+      - handle: TridentTrustInt
+        name: Trident Trust
+        category: trust_fiduciary_services
+        priority: medium
+        use_for:
+          - trust_services
+          - cross_border_structuring
+          - wealth_structure_signal
+      - handle: VistraGroup
+        name: Vistra
+        category: trust_fiduciary_services
+        priority: medium
+        use_for:
+          - trust_services
+          - private_wealth_structuring
+          - cross_border_structuring
       - handle: TMFGroup
         name: TMF Group
         category: corporate_services
@@ -273,6 +340,307 @@ watchlists:
         use_for:
           - private_banking_signal
           - wealth_management_news
+      - handle: juliusbaer
+        name: Julius Baer
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_banking_signal
+          - wealth_management_news
+          - family_office_reports
+      - handle: lombardodier
+        name: Lombard Odier
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_banking_signal
+          - macro_allocation_signal
+          - family_office_reports
+      - handle: LOIMnews
+        name: Lombard Odier Investment Managers
+        category: asset_manager
+        priority: low
+        use_for:
+          - macro_allocation_signal
+          - private_markets
+      - handle: PictetAM
+        name: Pictet Asset Management
+        category: asset_manager
+        priority: low
+        use_for:
+          - macro_allocation_signal
+          - private_markets
+
+  x_official_financial_centres:
+    description: 官方监管、金融中心和招商账号；用于发现家办政策、区域金融中心、税制和市场准入线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: hkmagovhk
+        name: Hong Kong Monetary Authority
+        category: official_regulatory
+        priority: high
+        use_for:
+          - hong_kong_family_office_policy
+          - market_structure
+          - regulatory_updates
+        notes: Official HKMA account; still promote facts through official webpage URLs, not social posts alone.
+      - handle: MAS_sg
+        name: Monetary Authority of Singapore
+        category: official_regulatory
+        priority: high
+        use_for:
+          - singapore_family_office_policy
+          - regulatory_updates
+          - market_structure
+      - handle: ADGlobalMarket
+        name: ADGM
+        category: official_financial_centre
+        priority: high
+        use_for:
+          - abu_dhabi_family_office_policy
+          - financial_centre_expansion
+          - wealth_platform_deals
+      - handle: DIFC
+        name: Dubai International Financial Centre
+        category: official_financial_centre
+        priority: high
+        use_for:
+          - dubai_family_office_policy
+          - financial_centre_expansion
+          - wealth_platform_deals
+      - handle: InvestAbuDhabi
+        name: Invest with Abu Dhabi
+        category: official_investment_promotion
+        priority: medium
+        use_for:
+          - abu_dhabi_family_office_policy
+          - family_office_events
+          - regional_ecosystem_signal
+      - handle: PWMA_HK
+        name: Private Wealth Management Association
+        category: industry_association
+        priority: medium
+        use_for:
+          - hong_kong_private_wealth
+          - family_office_events
+          - policy_discussion
+      - handle: hkimrhk
+        name: Hong Kong Institute for Monetary and Financial Research
+        category: official_research_institute
+        priority: medium
+        use_for:
+          - hong_kong_family_office_policy
+          - family_office_reports
+          - market_structure
+      - handle: SecComMalaysia
+        name: Securities Commission Malaysia
+        category: official_regulatory
+        priority: high
+        use_for:
+          - malaysia_family_office_policy
+          - regulatory_updates
+          - capital_markets
+      - handle: BNM_official
+        name: Bank Negara Malaysia
+        category: official_central_bank
+        priority: medium
+        use_for:
+          - malaysia_market_structure
+          - financial_stability
+          - currency_policy
+      - handle: InvestHKNY
+        name: Invest Hong Kong New York
+        category: official_investment_promotion
+        priority: low
+        use_for:
+          - hong_kong_family_office_policy
+          - overseas_promotion_signal
+      - handle: InvestHKSF
+        name: Invest Hong Kong San Francisco
+        category: official_investment_promotion
+        priority: low
+        use_for:
+          - hong_kong_family_office_policy
+          - overseas_promotion_signal
+
+  x_research_and_macro:
+    description: 财富管理研究、宏观政策和市场结构账号；用于发现配置、传承、市场准入和金融稳定线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: cerulli_assoc
+        name: Cerulli Associates
+        category: wealth_management_research
+        priority: medium
+        use_for:
+          - wealth_transfer
+          - wealth_management_research
+          - advisor_industry_signal
+      - handle: Cerulli_Scott
+        name: Scott Smith / Cerulli
+        category: wealth_management_research_person
+        priority: low
+        use_for:
+          - wealth_management_research
+          - advisor_industry_signal
+      - handle: AndrewAtCerulli
+        name: Andrew Blake / Cerulli
+        category: wealth_management_research_person
+        priority: low
+        use_for:
+          - wealth_management_research
+          - advisor_industry_signal
+      - handle: FSB_TCFD
+        name: Financial Stability Board / TCFD
+        category: official_multilateral
+        priority: low
+        use_for:
+          - financial_stability
+          - climate_risk
+          - allocation_risk_signal
+      - handle: FinStbBoard
+        name: Financial Stability Board
+        category: official_multilateral
+        priority: medium
+        use_for:
+          - financial_stability
+          - regulatory_risk
+          - market_structure
+      - handle: CentralBanking_
+        name: Central Banking
+        category: central_bank_policy_media
+        priority: medium
+        use_for:
+          - central_bank_policy
+          - currency_policy
+          - market_structure
+      - handle: BIS_org
+        name: Bank for International Settlements
+        category: official_multilateral
+        priority: medium
+        use_for:
+          - financial_stability
+          - currency_policy
+          - market_structure
+      - handle: AdvPerspectives
+        name: Advisor Perspectives
+        category: wealth_management_vertical_media
+        priority: medium
+        use_for:
+          - wealth_management_research
+          - advisor_industry_signal
+          - estate_tax_planning
+      - handle: barronsadvisor
+        name: Barron's Advisor
+        category: wealth_management_media
+        priority: medium
+        use_for:
+          - wealth_management_news
+          - private_wealth_teams
+          - estate_tax_planning
+
+  x_private_markets_allocation:
+    description: 私募、另类和资产配置账号；用于发现家办配置、LP 动向、私募市场和另类资产线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: PEI_news
+        name: Private Equity International
+        category: alternatives_vertical_media
+        priority: medium
+        use_for:
+          - private_equity
+          - family_office_allocation
+          - lp_signal
+      - handle: PEWireNews
+        name: Private Equity Wire
+        category: alternatives_vertical_media
+        priority: medium
+        use_for:
+          - private_equity
+          - family_office_allocation
+          - fund_launches
+      - handle: Preqin
+        name: Preqin
+        category: private_markets_data_provider
+        priority: medium
+        use_for:
+          - private_markets_data
+          - family_office_allocation
+          - lp_signal
+      - handle: PE_Insights
+        name: Private Equity Insights
+        category: conference_agenda_signal
+        priority: low
+        use_for:
+          - private_equity_events
+          - private_markets_signal
+      - handle: PEHub
+        name: PE Hub
+        category: alternatives_vertical_media
+        priority: low
+        use_for:
+          - private_equity
+          - deal_signal
+      - handle: blackstone
+        name: Blackstone
+        category: alternatives_manager
+        priority: low
+        use_for:
+          - private_markets
+          - family_office_allocation
+          - macro_allocation_signal
+
+  x_family_office_networks_and_events:
+    description: 家办协会、论坛和会议账号；用于发现活动、speaker、闭门论坛和区域主题，默认只作线索。
+    platform: x
+    default_status: active
+    evidence_policy: social_signal_only
+    accounts:
+      - handle: TFOA_SFO
+        name: The Family Office Association
+        category: family_office_network
+        priority: medium
+        use_for:
+          - single_family_office_network
+          - family_office_events
+          - family_office_discussion
+      - handle: DCfinance
+        name: DC Finance
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - hnwi_network_signal
+          - family_office_speakers
+      - handle: MarketsGrp
+        name: Markets Group
+        category: conference_agenda_signal
+        priority: medium
+        use_for:
+          - family_office_events
+          - private_wealth_forums
+          - allocator_signal
+      - handle: emiratesfoa
+        name: Emirates Family Office Association
+        category: family_office_network
+        priority: medium
+        use_for:
+          - middle_east_family_office
+          - family_office_events
+          - regional_ecosystem_signal
+      - handle: PPwfo
+        name: Private Wealth & Family Office Association
+        category: family_office_network
+        priority: low
+        use_for:
+          - private_wealth_network
+          - family_office_discussion
+          - family_office_events
 
   x_people_watchlist:
     description: 人物账号用于发现观点、事件线索和人脉关系；默认不能作为事实来源。
@@ -378,6 +746,41 @@ watchlists:
         use_for:
           - family_office_operations
           - family_office_technology
+      - handle: company/caproasia
+        name: Caproasia
+        category: private_wealth_vertical_media
+        priority: high
+        use_for:
+          - asia_private_wealth
+          - family_office_events
+          - private_banking_news
+        notes: LinkedIn page explicitly targets family offices, private bankers and professional investors in Asia.
+      - handle: company/global-private-banker
+        name: Global Private Banker
+        category: private_wealth_vertical_media
+        priority: high
+        use_for:
+          - private_banking_news
+          - personnel_moves
+          - family_office_news
+        notes: Publisher and market intelligence provider for private banks, wealth managers and family offices.
+      - handle: company/fo-pro
+        name: FO Pro
+        category: family_office_media
+        priority: high
+        use_for:
+          - family_office_news
+          - family_office_operations
+          - family_business_governance
+      - handle: company/familyofficemagazine
+        name: Family Office Magazine
+        category: family_office_media
+        priority: medium
+        use_for:
+          - family_office_news
+          - hnwi_lifestyle_signal
+          - family_office_events
+        notes: Useful lead source but contains lifestyle/event content; corroborate before promotion.
       - handle: company/altss
         name: Altss
         category: family_office_lp_intelligence
@@ -407,6 +810,109 @@ watchlists:
         use_for:
           - family_office_discussion
           - family_office_network_signal
+      - handle: company/jpmorganprivatebank-us
+        name: J.P. Morgan Private Bank
+        category: private_bank
+        priority: medium
+        use_for:
+          - private_wealth_research
+          - wealth_planning
+          - family_office_reports
+      - handle: company/bank-of-singapore
+        name: Bank of Singapore
+        category: private_bank
+        priority: medium
+        use_for:
+          - asia_private_banking
+          - wealth_planning
+          - market_commentary
+      - handle: company/association-of-independent-wealth-managers-singapore
+        name: AIWM Singapore
+        category: industry_association
+        priority: medium
+        use_for:
+          - singapore_multi_family_office
+          - external_asset_managers
+          - regulatory_discussion
+      - handle: company/dc-finance
+        name: DC Finance
+        category: family_office_network
+        priority: medium
+        use_for:
+          - family_office_events
+          - hnwi_network_signal
+          - family_wealth_magazine
+      - handle: company/family-office-factory
+        name: Family Office Factory
+        category: family_office_media
+        priority: low
+        use_for:
+          - family_office_events
+          - family_office_discussion
+      - handle: company/impact-wealth-magazine
+        name: Impact Wealth Magazine
+        category: hnwi_family_office_media
+        priority: low
+        use_for:
+          - philanthropy_lifestyle_signal
+          - family_office_events
+        notes: Lifestyle-heavy source; use only as weak lead source.
+      - handle: company/invest-hong-kong
+        name: Invest Hong Kong
+        category: official_investment_promotion
+        priority: high
+        use_for:
+          - hong_kong_family_office_policy
+          - financial_centre_expansion
+          - regional_ecosystem_signal
+      - handle: company/mas
+        name: Monetary Authority of Singapore
+        category: official_regulatory
+        priority: high
+        use_for:
+          - singapore_family_office_policy
+          - regulatory_updates
+          - market_structure
+      - handle: company/adgm
+        name: ADGM
+        category: official_financial_centre
+        priority: high
+        use_for:
+          - abu_dhabi_family_office_policy
+          - financial_centre_expansion
+          - wealth_platform_deals
+      - handle: company/difc
+        name: DIFC
+        category: official_financial_centre
+        priority: high
+        use_for:
+          - dubai_family_office_policy
+          - financial_centre_expansion
+          - wealth_platform_deals
+      - handle: company/seccommalaysia
+        name: Securities Commission Malaysia
+        category: official_regulatory
+        priority: high
+        use_for:
+          - malaysia_family_office_policy
+          - regulatory_updates
+          - capital_markets
+      - handle: company/dfsa
+        name: Dubai Financial Services Authority
+        category: official_regulatory
+        priority: medium
+        use_for:
+          - dubai_regulatory_updates
+          - wealth_platform_deals
+          - market_structure
+      - handle: company/capital-markets-malaysia-cm%C2%B2-
+        name: Capital Markets Malaysia
+        category: official_investment_promotion
+        priority: medium
+        use_for:
+          - malaysia_capital_markets
+          - family_office_policy
+          - regional_ecosystem_signal
 
 collection_rules:
   default_collection_mode: url_or_account_polling

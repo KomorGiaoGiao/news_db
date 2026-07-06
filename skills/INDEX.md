@@ -7,18 +7,18 @@
 | Skill | 触发场景 | 输出形态 |
 |---|---|---|
 | `global-family-office-news-brief.md` | 用户要某天/某周全球家办资讯、爆点、传承、人员变动、丑闻总结 | 中文结构化情报简报 |
-| `candidate-discovery.md` | 每日简报 Stage 1，LLM/live web search 候选发现、候选地图、低产出补搜、6.16 gold set 回归 | candidate map / discovery log |
+| `candidate-discovery.md` | 每日简报 Stage 0-1，freeform_open_sprint 自然语言宽搜、LLM/live web search 候选发现、候选地图、低产出补搜、6.16 gold set 回归 | candidate map / discovery log |
 | `discovery-expansion-patterns.md` | 候选发现低召回、栏目空缺或主文少于 4 条时，用角色词、动作词、实体追踪、负向排除扩散搜索 | recall expansion log |
 | `second-hop-verification.md` | 每日简报 Stage 2，对候选做实体、数字、标题、官方源二跳追证 | follow_up / corroboration fields |
 | `daily-brief-format.md` | 已有 gated candidates，需要生成或检查中文日报正文格式 | Markdown 日报格式契约 |
 | `cn-humanizer.md` | 日报候选含英文摘要或翻译腔中文，需要补自然中文正文 | `what_happened_zh` / `why_it_matters_zh` |
+| `discovery-attempts` CLI | 把 `configs/discovery_queries.yaml` 开放发现 query sets 展开成结构化 attempts，防止只写 run_log marker 冒充广度搜索 | discovery attempts JSONL |
+| `resolve-discovery-attempts` CLI | 把 live/open web search 后的 query 结果回填到 discovery attempts，并把非核心待办标为 backlog_optional | resolved discovery attempts JSONL |
+| `candidate-map` CLI | 把开放搜索 raw results 整理成候选/剔除地图，记录 query_set、来源边界、打开 URL、二跳和剔除理由 | candidate map JSONL |
+| `check-discovery-depth` CLI | 在 source-patrol 前检查开放研究深度，防止用 query 清单或配置源巡检冒充研究 | discovery depth JSON |
 | `research-candidates` CLI | 把 search results JSONL 转成 research brief candidates | candidates JSONL |
 | `research-brief-review.md` | 交付研究员式简报前的质量门 | 内部复核 / 修正清单 |
-| `event-extraction.md` | 从文章中抽取事件、claim、实体候选 | JSONL 结构化结果 |
-| `source-verification.md` | 给 event / claim 做来源打分、官方补证 | scored JSONL / evidence upgrade |
-| `sensitive-claim-review.md` | 复核诉讼、丑闻、欺诈、监管调查等敏感 claim | claim review package |
-| `litigation-review.md` | 专门复核法院、诉讼、和解、判决、调查状态 | litigation review package |
-| `entity-resolution.md` | 判断同名实体是否应合并或拆分 | entity review queue |
+| `source-patrol` CLI | 对 `configs/source_weights.yaml` 配置源逐源真实巡检，生成 items_seen/adopted/excluded/failure 和读到链接明细 | source_patrol JSONL / seen JSONL / attempts JSONL |
 
 ## 架构层级
 
@@ -36,6 +36,7 @@ Layer 3: tools/*.py + configs/*.yaml + schemas/*.json
 ## 使用原则
 
 - 每日简报、日报和入库任务统一使用 `global-family-office-news-brief.md`。
-- 旧 pipeline 不再是 agent-facing 每日入口；底层工具只作为审计、恢复、复核和历史兼容使用。
-- 敏感内容必须走 claim/review 逻辑。
+- 旧 pipeline 不再是 agent-facing 每日入口；旧 events/claims/entities 工具和 skill 已移除。
+- 敏感内容必须按 `docs/evidence-policy.md` 在当前 research_items 链路内标注限定语。
 - 每次输出给用户的事实都必须能回到来源 URL。
+- 未接入当前 `discovery-attempts -> freeform_open_sprint -> resolve-discovery-attempts -> candidate-map -> check-discovery-depth -> source-patrol -> search_results -> candidates -> gated_candidates -> research_items -> report/DB` 链路的 skill 或工具，不得作为日报完成依据。

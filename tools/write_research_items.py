@@ -10,9 +10,12 @@ from tools.common.time import utc_now_iso
 
 def write_research_items(run_id: str, db: str, input_path: str) -> dict:
     initialize_database(db)
-    stats = {"items": 0}
+    stats = {"items": 0, "skipped": 0}
     with connect(db) as conn:
         for item in read_jsonl(input_path):
+            if not should_write_item(item):
+                stats["skipped"] += 1
+                continue
             upsert_research_item(conn, run_id, item)
             stats["items"] += 1
         record_pipeline_run(
@@ -25,6 +28,20 @@ def write_research_items(run_id: str, db: str, input_path: str) -> dict:
             stats=stats,
         )
     return stats
+
+
+def should_write_item(item: dict) -> bool:
+    date_validation = item.get("date_validation") or {}
+    if date_validation.get("eligible_for_daily_main"):
+        return True
+    status = str(date_validation.get("editorial_gate_status") or item.get("editorial_gate_status") or "")
+    if status in {"background_curated", "observe_curated", "research_observation_curated"}:
+        return True
+    if status != "background":
+        return False
+    if date_validation.get("date_status") == "unclear":
+        return False
+    return int(item.get("score") or 0) >= 5
 
 
 def upsert_research_item(conn, run_id: str, item: dict) -> None:

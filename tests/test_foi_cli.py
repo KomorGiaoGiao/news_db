@@ -4,7 +4,6 @@ import sys
 
 from tools import foi
 from tools.common.jsonl import read_jsonl
-from tools.common.jsonl import write_jsonl
 
 
 def _run_foi(*args):
@@ -28,83 +27,63 @@ def test_foi_init_db_json(tmp_path):
     assert db.exists()
 
 
-def test_foi_review_claims_json(tmp_path):
-    db = tmp_path / "intel.db"
-    out = tmp_path / "claims.md"
-
-    completed = _run_foi("review", "claims", "--db", str(db), "--run-id", "empty", "--out", str(out), "--json")
-
-    assert completed.returncode == 0
-    payload = json.loads(completed.stdout)
-    assert payload["status"] == "success"
-    assert payload["claims"] == 0
-    assert out.exists()
-
-
-def test_foi_cli_no_longer_exposes_legacy_scan_command():
+def test_foi_cli_no_longer_exposes_legacy_run_or_review_commands():
     completed = _run_foi("--help")
     run_help = _run_foi("run", "--help")
+    review_help = _run_foi("review", "--help")
+    build_profile_help = _run_foi("build-profile", "--help")
 
     assert completed.returncode == 0
     assert "scan" not in completed.stdout
-    assert run_help.returncode == 0
-    assert "strict-daily" in run_help.stdout
+    assert run_help.returncode != 0
+    assert review_help.returncode != 0
+    assert build_profile_help.returncode != 0
+    assert "strict-daily" not in completed.stdout
+    assert "review" not in completed.stdout
+    assert "build-profile" not in completed.stdout
 
 
-def test_foi_run_strict_daily_from_existing_search_jsonl(tmp_path):
-    db = tmp_path / "intel.db"
-    search = tmp_path / "search.jsonl"
-    out_dir = tmp_path / "out"
-    write_jsonl(
-        search,
-        [
-            {
-                "run_id": "strict-daily-test",
-                "query": 'site:example.com "June 30, 2026"',
-                "source": "fixture",
-                "url": "https://asianprivatebanker.com/private-wealth/two-ubs-private-bankers-join-singapore-multi-family-office/",
-                "title": "Two UBS private bankers join Singapore multi-family office",
-                "snippet": "Two UBS senior relationship managers join HP Wealth Management in Singapore.",
-                "published_at": "2026-06-30T00:00:00Z",
-                "language": "en",
-                "rank": 1,
-            }
-        ],
+def test_foi_discovery_attempts_cli_builds_structured_query_attempts(tmp_path):
+    config = tmp_path / "discovery_queries.yaml"
+    out = tmp_path / "discovery.attempts.jsonl"
+    config.write_text(
+        """
+query_sets:
+  private_wealth_macro_en:
+    description: Private wealth macro
+    queries:
+      - '"private wealth" "{date}"'
+      - '"family office" "{date_text_alt}"'
+""",
+        encoding="utf-8",
     )
 
     completed = _run_foi(
-        "run",
-        "strict-daily",
-        "--db",
-        str(db),
-        "--date",
-        "2026-06-30",
+        "discovery-attempts",
         "--run-id",
-        "strict-daily-test",
-        "--search-input",
-        str(search),
-        "--out-dir",
-        str(out_dir),
+        "discovery-cli",
+        "--date",
+        "2026-07-06",
+        "--date-text",
+        "July 6, 2026",
+        "--date-text-alt",
+        "6 July 2026",
+        "--config",
+        str(config),
+        "--query-set",
+        "private_wealth_macro_en",
+        "--out",
+        str(out),
         "--json",
     )
 
     assert completed.returncode == 0
     payload = json.loads(completed.stdout)
-    assert payload["status"] == "success"
-    assert payload["items"] == 1
-    assert payload["eligible_for_daily_main"] == 1
-    assert payload["report"].endswith("daily/2026-06-30.strict_research_brief.md")
-    assert (out_dir / "processed" / "research_briefs" / "2026-06-30.strict-daily-test.candidates.jsonl").exists()
-    assert (out_dir / "processed" / "research_briefs" / "2026-06-30.strict-daily-test.validated_candidates.jsonl").exists()
-    assert (out_dir / "processed" / "research_items" / "2026-06-30.strict-daily-test.items.jsonl").exists()
-    assert (out_dir / "reports" / "daily" / "2026-06-30.strict_research_brief.md").exists()
-
-
-def test_foi_run_strict_daily_defaults_to_rss():
-    args = foi.build_parser().parse_args(["run", "strict-daily", "--date", "2026-07-01"])
-
-    assert args.source == "rss"
-    assert args.query_set.split(",")[0] == "batch0_family_capital_ecosystem_en"
+    rows = list(read_jsonl(out))
+    assert payload["attempts"] == 2
+    assert rows[0]["status"] == "pending_live_search"
+    assert rows[0]["attempted"] is False
+    assert rows[1]["query"] == '"family office" "6 July 2026"'
 
 
 def test_foi_source_sweep_cli_normalizes_manual_results(tmp_path):
@@ -202,6 +181,36 @@ default:
     assert payload["queries"] == 2
 
 
+def test_foi_source_patrol_parser_exposes_real_outputs(tmp_path):
+    args = foi.build_parser().parse_args(
+        [
+            "source-patrol",
+            "--run-id",
+            "patrol-cli",
+            "--date",
+            "2026-07-06",
+            "--date-text",
+            "July 6, 2026",
+            "--out",
+            str(tmp_path / "patrol.jsonl"),
+            "--attempts-out",
+            str(tmp_path / "patrol.attempts.jsonl"),
+            "--seen-out",
+            str(tmp_path / "patrol.seen.jsonl"),
+        ]
+    )
+
+    assert args.command == "source-patrol"
+    assert args.run_id == "patrol-cli"
+    assert str(args.seen_out).endswith("patrol.seen.jsonl")
+    assert args.max_items_per_source == 100
+    assert args.max_entrypoints_per_source == 5
+    assert args.max_follow_links_per_source == 20
+    assert args.workers == 8
+    assert args.deadline_seconds is None
+    assert args.timeout == 15
+
+
 def test_foi_source_sweep_cli_vertical_only_keeps_narrow_mode(tmp_path):
     config = tmp_path / "source_weights.yaml"
     out = tmp_path / "source-sweep.jsonl"
@@ -242,88 +251,3 @@ default:
     payload = json.loads(completed.stdout)
     assert payload["queries"] == 1
 
-
-def test_foi_run_strict_daily_falls_back_to_rss_and_writes_run_log(monkeypatch, tmp_path, capsys):
-    db = tmp_path / "intel.db"
-    out_dir = tmp_path / "out"
-    calls = []
-
-    def fake_run_search(
-        run_id,
-        query_set,
-        source,
-        out,
-        limit,
-        failures_out=None,
-        since=None,
-        user_agent=None,
-        rate_limit_seconds=0.0,
-        request_timeout=20,
-        max_queries=None,
-        date_value=None,
-    ):
-        calls.append({"source": source, "query_set": query_set, "out": out})
-        if source == "unsupported_source":
-            write_jsonl(out, [])
-            write_jsonl(
-                failures_out or f"{out}.failures.jsonl",
-                [{"run_id": run_id, "query": 'site:familywealthreport.com "July 1, 2026"', "error": "unsupported source"}],
-            )
-            return 0, 1
-        write_jsonl(
-            out,
-            [
-                {
-                    "run_id": run_id,
-                    "query": "rss fallback",
-                    "source": "rss",
-                    "url": "https://asianprivatebanker.com/private-wealth/two-ubs-private-bankers-join-singapore-multi-family-office/",
-                    "title": "Two UBS private bankers join Singapore multi-family office",
-                    "snippet": "Two UBS senior relationship managers join HP Wealth Management in Singapore.",
-                    "published_at": "2026-07-01T00:00:00Z",
-                    "language": "en",
-                    "rank": 1,
-                }
-            ],
-        )
-        return 1, 0
-
-    monkeypatch.setattr(foi, "run_search", fake_run_search)
-    args = foi.build_parser().parse_args(
-        [
-            "run",
-            "strict-daily",
-            "--json",
-            "--db",
-            str(db),
-            "--date",
-            "2026-07-01",
-            "--date-text",
-            "July 1, 2026",
-            "--run-id",
-            "fallback-test",
-            "--out-dir",
-            str(out_dir),
-            "--source",
-            "unsupported_source",
-        ]
-    )
-
-    assert foi.command_run_strict_daily(args) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["search_fallback_used"] is True
-    assert payload["search_source"] == "rss"
-    assert [call["source"] for call in calls] == ["unsupported_source", "rss"]
-    assert payload["search_results"].endswith("2026-07-01.fallback-test.search_results.jsonl")
-
-    run_log = out_dir / "run_logs" / "fallback-test.run_log.md"
-    assert run_log.exists()
-    log_text = run_log.read_text(encoding="utf-8")
-    assert "primary_search_failed_or_empty" in log_text
-    assert "fallback source: rss" in log_text
-    assert "unsupported source" in log_text
-
-    records = list(read_jsonl(out_dir / "raw" / "search_results" / "2026-07-01.fallback-test.search_results.jsonl"))
-    assert len(records) == 1
-    assert records[0]["source"] == "rss"
