@@ -8,12 +8,14 @@ from tools.init_db import init_db
 from tools.candidate_map import build_candidate_map
 from tools.check_brief_quality import check_brief_quality
 from tools.check_discovery_depth import check_discovery_depth
+from tools.check_open_search_coverage import check_open_search_coverage
 from tools.common.db import connect, initialize_database
 from tools.discovery_attempts import build_discovery_attempts
 from tools.ingest import ingest_records
 from tools.editorial_gate import apply_editorial_gate
 from tools.normalize_research_items import normalize_research_items
 from tools.recover import recover_release_locks, recover_retry_failed
+from tools.record_open_search_results import record_open_search_results
 from tools.research_candidates import build_research_candidates
 from tools.render_research_brief import render_research_brief
 from tools.resolve_attempts import resolve_attempts
@@ -30,6 +32,67 @@ def _print(payload: dict, as_json: bool) -> None:
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
         return
     print(" ".join(f"{key}={value}" for key, value in payload.items()))
+
+
+def _require_discovery_depth_pass(run_id: str, allow_before_discovery: bool, as_json: bool) -> bool:
+    if allow_before_discovery:
+        return True
+    path = Path("data/run_logs") / f"{run_id}.discovery_depth.json"
+    if not path.exists():
+        _print(
+            {
+                "status": "error",
+                "error": "discovery_depth_missing",
+                "run_id": run_id,
+                "required": str(path),
+                "hint": "Run open search, candidate-map, and check-discovery-depth first, or pass --allow-before-discovery for isolated tool tests.",
+            },
+            as_json,
+        )
+        return False
+    with path.open("r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    errors = list(payload.get("errors") or [])
+    metric_errors = _discovery_depth_metric_errors(payload)
+    if payload.get("decision") != "PASS" or metric_errors:
+        _print(
+            {
+                "status": "error",
+                "error": "discovery_depth_not_passed",
+                "run_id": run_id,
+                "required": str(path),
+                "decision": payload.get("decision"),
+                "errors": errors + metric_errors,
+                "hint": "Do not use source-patrol/source-sweep to replace open discovery; revise open search first.",
+            },
+            as_json,
+        )
+        return False
+    return True
+
+
+def _discovery_depth_metric_errors(payload: dict) -> list[str]:
+    thresholds = {
+        "candidates": 25,
+        "query_sets": 8,
+        "opened_urls": 8,
+        "second_hop_or_corroborated": 4,
+        "unconfigured_sources": 3,
+        "non_literal_queries": 5,
+        "freeform_open_sprint_candidates": 5,
+        "hard_news_candidates": 3,
+        "research_observation_candidates": 2,
+        "rejected_with_reason": 5,
+    }
+    errors = []
+    for key, minimum in thresholds.items():
+        try:
+            value = int(payload.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value < minimum:
+            errors.append(f"discovery_depth metric below minimum: {key} ({value} < {minimum})")
+    return errors
 
 
 def command_init_db(args: argparse.Namespace) -> int:
@@ -66,6 +129,25 @@ def command_check_discovery_depth(args: argparse.Namespace) -> int:
         args.min_unconfigured_sources,
         args.min_non_literal_queries,
         args.min_rejected_with_reason,
+        args.min_hard_news_candidates,
+        args.min_research_observation_candidates,
+    )
+    _print({"status": "success", "out": args.out, **stats}, args.json)
+    return 0
+
+
+def command_check_open_search_coverage(args: argparse.Namespace) -> int:
+    stats = check_open_search_coverage(
+        args.input,
+        args.out,
+        args.min_records,
+        args.min_adopted,
+        args.min_query_sets,
+        args.min_unconfigured_domains,
+        args.min_opened_urls,
+        args.min_rejected_with_reason,
+        args.min_hard_news,
+        args.min_research_observation,
     )
     _print({"status": "success", "out": args.out, **stats}, args.json)
     return 0
@@ -176,6 +258,8 @@ def command_ingest(args: argparse.Namespace) -> int:
 
 
 def command_source_sweep(args: argparse.Namespace) -> int:
+    if not _require_discovery_depth_pass(args.run_id, args.allow_before_discovery, args.json):
+        return 2
     stats = run_source_sweep(
         args.run_id,
         args.date_text,
@@ -216,6 +300,8 @@ def command_discovery_attempts(args: argparse.Namespace) -> int:
 
 
 def command_source_patrol(args: argparse.Namespace) -> int:
+    if not _require_discovery_depth_pass(args.run_id, args.allow_before_discovery, args.json):
+        return 2
     stats = run_source_patrol(
         args.run_id,
         args.date,
@@ -246,6 +332,18 @@ def command_resolve_attempts(args: argparse.Namespace) -> int:
 def command_resolve_discovery_attempts(args: argparse.Namespace) -> int:
     stats = resolve_discovery_attempts(args.attempts, args.resolutions, args.out)
     _print({"status": "success", "attempts": args.attempts, "resolutions": args.resolutions, "out": args.out, **stats}, args.json)
+    return 0
+
+
+def command_record_open_search_results(args: argparse.Namespace) -> int:
+    stats = record_open_search_results(
+        args.input,
+        args.run_id,
+        args.results_out,
+        args.resolutions_out,
+        args.source_config,
+    )
+    _print({"status": "success", **stats}, args.json)
     return 0
 
 
@@ -280,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     research_candidates_parser.add_argument("--input", required=True)
     research_candidates_parser.add_argument("--date", required=True)
     research_candidates_parser.add_argument("--out", required=True)
-    research_candidates_parser.add_argument("--min-score", type=int, default=5)
+    research_candidates_parser.add_argument("--min-score", type=int, default=3)
     research_candidates_parser.set_defaults(func=command_research_candidates)
 
     candidate_map_parser = subparsers.add_parser("candidate-map", parents=[common])
@@ -300,7 +398,22 @@ def build_parser() -> argparse.ArgumentParser:
     discovery_depth_parser.add_argument("--min-unconfigured-sources", type=int, default=3)
     discovery_depth_parser.add_argument("--min-non-literal-queries", type=int, default=5)
     discovery_depth_parser.add_argument("--min-rejected-with-reason", type=int, default=5)
+    discovery_depth_parser.add_argument("--min-hard-news-candidates", type=int, default=3)
+    discovery_depth_parser.add_argument("--min-research-observation-candidates", type=int, default=2)
     discovery_depth_parser.set_defaults(func=command_check_discovery_depth)
+
+    open_coverage_parser = subparsers.add_parser("check-open-search-coverage", parents=[common])
+    open_coverage_parser.add_argument("--input", required=True)
+    open_coverage_parser.add_argument("--out", required=True)
+    open_coverage_parser.add_argument("--min-records", type=int, default=25)
+    open_coverage_parser.add_argument("--min-adopted", type=int, default=15)
+    open_coverage_parser.add_argument("--min-query-sets", type=int, default=8)
+    open_coverage_parser.add_argument("--min-unconfigured-domains", type=int, default=3)
+    open_coverage_parser.add_argument("--min-opened-urls", type=int, default=8)
+    open_coverage_parser.add_argument("--min-rejected-with-reason", type=int, default=5)
+    open_coverage_parser.add_argument("--min-hard-news", type=int, default=3)
+    open_coverage_parser.add_argument("--min-research-observation", type=int, default=2)
+    open_coverage_parser.set_defaults(func=command_check_open_search_coverage)
 
     validate_dates_parser = subparsers.add_parser("validate-dates", parents=[common])
     validate_dates_parser.add_argument("--input", required=True)
@@ -365,6 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     source_sweep_parser.add_argument("--include-official", action="store_true", default=True)
     source_sweep_parser.add_argument("--vertical-only", action="store_false", dest="include_official")
     source_sweep_parser.add_argument("--domain", action="append")
+    source_sweep_parser.add_argument("--allow-before-discovery", action="store_true", help=argparse.SUPPRESS)
     source_sweep_parser.set_defaults(func=command_source_sweep)
 
     discovery_attempts_parser = subparsers.add_parser("discovery-attempts", parents=[common])
@@ -392,6 +506,7 @@ def build_parser() -> argparse.ArgumentParser:
     source_patrol_parser.add_argument("--workers", type=int, default=8)
     source_patrol_parser.add_argument("--deadline-seconds", type=int)
     source_patrol_parser.add_argument("--timeout", type=int, default=15)
+    source_patrol_parser.add_argument("--allow-before-discovery", action="store_true", help=argparse.SUPPRESS)
     source_patrol_parser.add_argument(
         "--user-agent",
         default="FamilyOfficeIntelBot/0.1 (+local source patrol; respects paywalls)",
@@ -409,6 +524,14 @@ def build_parser() -> argparse.ArgumentParser:
     resolve_discovery_parser.add_argument("--resolutions", required=True)
     resolve_discovery_parser.add_argument("--out", required=True)
     resolve_discovery_parser.set_defaults(func=command_resolve_discovery_attempts)
+
+    record_open_parser = subparsers.add_parser("record-open-search-results", parents=[common])
+    record_open_parser.add_argument("--input", required=True)
+    record_open_parser.add_argument("--run-id", required=True)
+    record_open_parser.add_argument("--results-out", required=True)
+    record_open_parser.add_argument("--resolutions-out", required=True)
+    record_open_parser.add_argument("--source-config", default="configs/source_weights.yaml")
+    record_open_parser.set_defaults(func=command_record_open_search_results)
 
     social_watchlist_parser = subparsers.add_parser("social-watchlist", parents=[common])
     social_watchlist_parser.add_argument("--config", default="configs/social_watchlist.yaml")

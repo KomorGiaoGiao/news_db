@@ -209,6 +209,10 @@ CATEGORY_RULES = [
             "asset allocation",
             "private equity",
             "venture capital",
+            "private credit",
+            "private markets",
+            "ipo",
+            "long-term investors",
             "real estate",
             "alternative investments",
             "portfolio",
@@ -228,6 +232,11 @@ CATEGORY_RULES = [
             "europe",
             "asia",
             "regional",
+            "currency trading",
+            "offshore transactions",
+            "capital market access",
+            "msci developed market",
+            "market structure",
             "香港",
             "新加坡",
             "伦敦",
@@ -238,6 +247,12 @@ CATEGORY_RULES = [
         [
             "digital wealth",
             "ai",
+            "artificial intelligence",
+            "cybersecurity",
+            "cybercriminals",
+            "technology management",
+            "data",
+            "data governance",
             "technology platform",
             "wealth platform",
             "avatar banking",
@@ -264,6 +279,107 @@ DIRECT_RELEVANCE_TERMS = [
     "富豪家族",
     "家族企业",
     "家族信托",
+]
+
+WIDE_DISCOVERY_QUERY_SETS = {
+    "hard_news_core",
+    "research_observation_core",
+    "freeform_open_sprint",
+    "private_wealth_macro_en",
+    "estate_tax_planning_en",
+    "regional_market_structure_en",
+    "institutional_research_en",
+    "private_banking_people_moves_en",
+    "family_office_events_en",
+    "vertical_source_sweep_en",
+    "allocation_verticals_en",
+    "emerging_market_family_office_vc_en",
+}
+
+HARD_NEWS_QUERY_SETS = {"hard_news_core"}
+RESEARCH_OBSERVATION_QUERY_SETS = {
+    "research_observation_core",
+    "institutional_research_en",
+    "estate_tax_planning_en",
+}
+
+HARD_NEWS_CATEGORIES = {
+    "personnel_change",
+    "family_office_structure",
+    "ownership_control_change",
+    "family_business_succession",
+    "litigation_regulatory",
+    "scandal_reputation",
+    "family_dispute_inheritance",
+    "investment_allocation",
+    "regional_migration",
+}
+
+RESEARCH_OBSERVATION_CATEGORIES = {
+    "trust_estate_structure",
+    "tax_residency_citizenship",
+    "industry_infrastructure",
+}
+
+ECOSYSTEM_RELEVANCE_TERMS = [
+    "private wealth",
+    "wealth management",
+    "private banking",
+    "uhnw",
+    "high net worth",
+    "family wealth",
+    "wealth planning",
+    "estate planning",
+    "trust planning",
+    "succession planning",
+    "cross-border wealth",
+    "offshore transactions",
+    "currency trading",
+    "offshore cny",
+    "msci developed market",
+    "capital market access",
+    "tax",
+    "philanthropy",
+    "foundation",
+    "private credit",
+    "private markets",
+    "private equity",
+    "venture capital",
+    "ipo",
+    "ai",
+    "artificial intelligence",
+    "cybersecurity",
+    "technology management",
+    "data governance",
+    "family business governance",
+    "sfo",
+    "mfo",
+    "single family office exemption",
+    "multi-family office",
+    "family office governance",
+    "prenup",
+    "divorce risk",
+    "succession tool",
+    "data rights",
+    "family privacy",
+    "internal controls",
+    "service provider",
+    "家办治理",
+    "婚前协议",
+    "离婚风险",
+    "传承工具",
+    "监管框架",
+    "设立路径",
+    "信托",
+    "基金会",
+    "网络安全",
+    "数据权限",
+    "家族隐私",
+    "跨境税务",
+    "身份规划",
+    "架构选择",
+    "内控",
+    "服务商",
 ]
 
 EVENT_TERMS = sorted({term for _, terms in CATEGORY_RULES for term in terms})
@@ -373,6 +489,8 @@ def score_candidate(record: dict, category: str, evidence_level: str, date_statu
         score += 3
     elif contains_any(query, DIRECT_RELEVANCE_TERMS) and contains_any(content, ["office", "wealth", "family", "家族", "财富"]):
         score += 1
+    elif _is_wide_discovery_record(record) and contains_any(f"{content} {query}", ECOSYSTEM_RELEVANCE_TERMS):
+        score += 1
     if category != "background_signal":
         score += 2
     if contains_any(content, EVENT_TERMS):
@@ -395,7 +513,14 @@ def passes_relevance_gate(record: dict, weight: dict) -> bool:
         return True
     if weight.get("source_type") in VERTICAL_SOURCE_TYPES:
         return True
+    if _is_wide_discovery_record(record) and contains_any(f"{content} {record.get('query') or ''}", ECOSYSTEM_RELEVANCE_TERMS):
+        return True
     return False
+
+
+def _is_wide_discovery_record(record: dict) -> bool:
+    query_set = str(record.get("query_set") or record.get("batch") or "")
+    return query_set in WIDE_DISCOVERY_QUERY_SETS
 
 
 def _haystack(record: dict) -> str:
@@ -436,9 +561,12 @@ def candidate_from_search_result(record: dict, target_date: str, weights: dict) 
     source_name = record.get("source_name") or domain_from_url(url) or record.get("source") or "来源"
     title = normalize_space(record.get("title") or "未命名线索")
     snippet = normalize_space(record.get("snippet") or "")
+    content_tier = infer_content_tier(record, category)
     return {
         "title_zh": title_zh_for(title, category, snippet),
         "category": category,
+        "content_tier": content_tier,
+        "main_type": content_tier,
         "score": score,
         "date_status": date_status,
         "date_basis": date_meta["date_basis"],
@@ -456,6 +584,39 @@ def candidate_from_search_result(record: dict, target_date: str, weights: dict) 
         "why_it_matters": why_it_matters(category),
         "risk_language_needed": category in RISK_CATEGORIES,
     }
+
+
+def infer_content_tier(record: dict, category: str) -> str:
+    query_set = str(record.get("query_set") or record.get("batch") or "")
+    text = normalize_space(f"{_content_text(record)} {record.get('query') or ''}").lower()
+    if query_set in HARD_NEWS_QUERY_SETS or category in HARD_NEWS_CATEGORIES:
+        return "hard_news"
+    if query_set in RESEARCH_OBSERVATION_QUERY_SETS or category in RESEARCH_OBSERVATION_CATEGORIES:
+        return "research_observation"
+    if contains_any(
+        text,
+        [
+            "governance",
+            "framework",
+            "setup path",
+            "exemption",
+            "estate planning",
+            "trust planning",
+            "cybersecurity",
+            "data governance",
+            "cross-border tax",
+            "operations",
+            "internal controls",
+            "家办治理",
+            "监管框架",
+            "设立路径",
+            "网络安全",
+            "跨境税务",
+            "内控",
+        ],
+    ):
+        return "research_observation"
+    return "background"
 
 
 def why_it_matters(category: str) -> str:
@@ -477,7 +638,7 @@ def why_it_matters(category: str) -> str:
     return reasons.get(category, "该线索与家办生态存在一定关联，建议结合更多来源判断其新闻价值。")
 
 
-def build_research_candidates(input_path: str, date_value: str, out: str, min_score: int = 5) -> int:
+def build_research_candidates(input_path: str, date_value: str, out: str, min_score: int = 3) -> int:
     with open("configs/source_weights.yaml", "r", encoding="utf-8") as handle:
         weights = yaml.safe_load(handle)
     candidates = []
@@ -501,7 +662,7 @@ def main() -> int:
     parser.add_argument("--input", required=True)
     parser.add_argument("--date", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--min-score", type=int, default=5)
+    parser.add_argument("--min-score", type=int, default=3)
     args = parser.parse_args()
     count = build_research_candidates(args.input, args.date, args.out, args.min_score)
     print(f"candidates={count} out={args.out}")

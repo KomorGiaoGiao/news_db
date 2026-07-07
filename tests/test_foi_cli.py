@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 from tools import foi
 from tools.common.jsonl import read_jsonl
@@ -127,6 +128,7 @@ default:
         str(attempts),
         "--run-log",
         str(run_log),
+        "--allow-before-discovery",
         "--json",
     )
 
@@ -173,6 +175,7 @@ default:
         str(config),
         "--out",
         str(out),
+        "--allow-before-discovery",
         "--json",
     )
 
@@ -209,6 +212,7 @@ def test_foi_source_patrol_parser_exposes_real_outputs(tmp_path):
     assert args.workers == 8
     assert args.deadline_seconds is None
     assert args.timeout == 15
+    assert args.allow_before_discovery is False
 
 
 def test_foi_source_sweep_cli_vertical_only_keeps_narrow_mode(tmp_path):
@@ -244,6 +248,7 @@ default:
         "--out",
         str(out),
         "--vertical-only",
+        "--allow-before-discovery",
         "--json",
     )
 
@@ -251,3 +256,54 @@ default:
     payload = json.loads(completed.stdout)
     assert payload["queries"] == 1
 
+
+def test_foi_source_sweep_requires_discovery_depth_by_default(tmp_path):
+    out = tmp_path / "source-sweep.jsonl"
+
+    completed = _run_foi(
+        "source-sweep",
+        "--run-id",
+        "missing-depth-cli",
+        "--date-text",
+        "July 1, 2026",
+        "--out",
+        str(out),
+        "--json",
+    )
+
+    assert completed.returncode == 2
+    payload = json.loads(completed.stdout)
+    assert payload["status"] == "error"
+    assert payload["error"] == "discovery_depth_missing"
+
+
+def test_foi_source_sweep_rejects_forged_shallow_discovery_depth(tmp_path):
+    run_id = "forged-depth-cli"
+    depth = Path("data/run_logs") / f"{run_id}.discovery_depth.json"
+    depth.write_text('{"decision":"PASS","candidates":1}\n', encoding="utf-8")
+    try:
+        completed = _run_foi(
+            "source-sweep",
+            "--run-id",
+            run_id,
+            "--date-text",
+            "July 1, 2026",
+            "--out",
+            str(tmp_path / "source-sweep.jsonl"),
+            "--json",
+        )
+    finally:
+        depth.unlink(missing_ok=True)
+
+    assert completed.returncode == 2
+    payload = json.loads(completed.stdout)
+    assert payload["status"] == "error"
+    assert payload["error"] == "discovery_depth_not_passed"
+    assert any("opened_urls" in error for error in payload["errors"])
+
+
+def test_foi_source_patrol_help_hides_isolated_test_bypass():
+    completed = _run_foi("source-patrol", "--help")
+
+    assert completed.returncode == 0
+    assert "--allow-before-discovery" not in completed.stdout

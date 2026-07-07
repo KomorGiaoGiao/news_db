@@ -34,6 +34,16 @@ PYTHONPATH=. .venv/bin/python -m tools.foi discovery-attempts \
   --date-text-alt "2 July 2026" \
   --out data/run_logs/2026-07-02.discovery.attempts.jsonl \
   --json
+PYTHONPATH=. .venv/bin/python -m tools.foi record-open-search-results \
+  --run-id "$RUN_ID" \
+  --input data/run_logs/2026-07-02.agent_open_search_results.jsonl \
+  --results-out data/raw/search_results/2026-07-02.open_search_results.jsonl \
+  --resolutions-out data/run_logs/2026-07-02.discovery.resolutions.jsonl \
+  --json
+PYTHONPATH=. .venv/bin/python -m tools.foi check-open-search-coverage \
+  --input data/run_logs/2026-07-02.agent_open_search_results.jsonl \
+  --out data/run_logs/2026-07-02.open_search_coverage.json \
+  --json
 PYTHONPATH=. .venv/bin/python -m tools.foi resolve-discovery-attempts \
   --attempts data/run_logs/2026-07-02.discovery.attempts.jsonl \
   --resolutions data/run_logs/2026-07-02.discovery.resolutions.jsonl \
@@ -59,7 +69,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-patrol \
   --deadline-seconds 300 \
   --json
 PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
-  --run-id 2026-07-02-source-sweep \
+  --run-id "$RUN_ID" \
   --date-text "July 2, 2026" \
   --out data/raw/search_results/2026-07-02.source_sweep.jsonl \
   --run-log data/run_logs/2026-07-02.source_sweep.run_log.md \
@@ -67,7 +77,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
   --json
 ```
 
-如果使用 manual web search fallback，必须把 query、结果数、采用/剔除理由写入 `data/run_logs/${RUN_ID}.discovery.resolutions.jsonl` 和 `data/run_logs/${RUN_ID}.run_log.md`，并用 `foi resolve-discovery-attempts` 生成 resolved discovery attempts；开放搜索 raw results 必须先走 `candidate-map -> check-discovery-depth`，REVISE 时继续补搜和二跳，不得进入配置源巡检；把每个配置源真实巡检状态写入 `data/run_logs/*.source_patrol.attempts.jsonl`，把读到的链接明细写入 `data/run_logs/*.source_patrol.seen.jsonl`，把 source-sweep 兼容 query 状态写入 `data/run_logs/*.source_sweep.attempts.jsonl`，并把人工确认结果落成 `data/raw/search_results/*.jsonl` 后再走 `research-candidates -> validate-dates -> editorial-gate -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief`。
+如果使用 manual web search fallback，必须先把 adopted/rejected URL 写入 `data/run_logs/${RUN_ID}.agent_open_search_results.jsonl`，再用 `foi record-open-search-results` 生成 `data/raw/search_results/${RUN_ID}.open_search_results.jsonl` 和 `data/run_logs/${RUN_ID}.discovery.resolutions.jsonl`，并用 `foi check-open-search-coverage` 确认开放搜索广度；REVISE 时继续补搜，不得进入 candidate-map 或配置源巡检。通过后用 `foi resolve-discovery-attempts` 生成 resolved discovery attempts；开放搜索 raw results 必须先走 `candidate-map -> check-discovery-depth`，REVISE 时继续补搜和二跳，不得进入配置源巡检；把每个配置源真实巡检状态写入 `data/run_logs/*.source_patrol.attempts.jsonl`，把读到的链接明细写入 `data/run_logs/*.source_patrol.seen.jsonl`，把 source-sweep 兼容 query 状态写入 `data/run_logs/*.source_sweep.attempts.jsonl`，并把人工确认结果落成 `data/raw/search_results/*.jsonl` 后再走 `research-candidates -> validate-dates -> editorial-gate -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief`。
 
 查看当前 X/Twitter watchlist：
 

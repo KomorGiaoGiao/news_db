@@ -6,10 +6,14 @@ import json
 import yaml
 
 from tools.common.jsonl import read_jsonl
+from tools.common.text import domain_from_url
+from tools.score_source import weight_for_url
 
 
 DEFAULT_SOURCE_CONFIG = "configs/source_weights.yaml"
 REQUIRED_DISCOVERY_QUERY_SETS = [
+    "hard_news_core",
+    "research_observation_core",
     "freeform_open_sprint",
     "batch0_family_capital_ecosystem_en",
     "private_wealth_macro_en",
@@ -30,6 +34,18 @@ BOOSTER_BATCHES = {
     "macro_market_structure_booster": ["macro_market_structure_booster", "24-hour currency trading", "MSCI developed market"],
     "estate_tax_planning_booster": ["estate_tax_planning_booster", "Trump Accounts", "children account"],
     "institutional_research_booster": ["institutional_research_booster", "global family office", "site:hkma.gov.hk"],
+}
+
+VERTICAL_SOURCE_TYPES = {
+    "family_office_vertical_media",
+    "private_wealth_vertical_media",
+    "wealth_management_vertical_media",
+    "family_business_vertical_media",
+    "family_office_community_media",
+    "family_office_network",
+    "family_office_newsletter",
+    "family_office_investment_media",
+    "family_office_data_provider",
 }
 
 WIDE_RECALL_BATCHES = {
@@ -125,6 +141,8 @@ def check_brief_quality(
             source_patrol_errors.append("source_patrol_seen missing")
         elif source_patrol_seen_stats and source_patrol_seen_stats["total"] == 0 and source_patrol_stats["items_seen"] > 0:
             source_patrol_errors.append("source_patrol_seen is empty despite attempts items_seen > 0")
+    source_diversity_stats = _source_diversity_stats(readable_rows, source_config)
+    source_diversity_errors = _source_diversity_errors(source_diversity_stats, allow_low_output)
     discovery_errors = []
     if not discovery_attempts:
         discovery_errors.append("discovery_attempts missing")
@@ -154,6 +172,7 @@ def check_brief_quality(
         and not low_output_errors
         and not second_hop_missing
         and not source_patrol_errors
+        and not source_diversity_errors
         and not discovery_errors
         else "REVISE"
     )
@@ -175,6 +194,8 @@ def check_brief_quality(
         "source_patrol": source_patrol_stats,
         "source_patrol_seen": source_patrol_seen_stats,
         "source_patrol_errors": source_patrol_errors,
+        "source_diversity": source_diversity_stats,
+        "source_diversity_errors": source_diversity_errors,
         "discovery": discovery_stats,
         "discovery_errors": discovery_errors,
         "min_discovery_attempts_per_required_set": min_discovery_attempts_per_required_set,
@@ -301,6 +322,72 @@ def _source_patrol_seen_stats(path: str) -> dict:
         "not_matched": sum(1 for row in rows if not row.get("matched")),
         "domains": len({row.get("domain") for row in rows if row.get("domain")}),
     }
+
+
+def _source_diversity_stats(rows: list[dict], source_config: str | None) -> dict:
+    weights = _load_source_weights(source_config)
+    domains = []
+    vertical_domains = []
+    unconfigured_domains = []
+    configured_domains = []
+    for row in rows:
+        url = str(row.get("source_url") or row.get("url") or "")
+        domain = str(row.get("domain") or domain_from_url(url) or row.get("source_name") or "")
+        if not domain:
+            continue
+        domains.append(domain)
+        configured = _is_configured_domain(domain, weights)
+        if configured:
+            configured_domains.append(domain)
+        else:
+            unconfigured_domains.append(domain)
+        source_type = str(row.get("source_type") or row.get("source_category") or "")
+        if not source_type and url:
+            source_type = str(weight_for_url(url, weights).get("source_type") or "")
+        if source_type in VERTICAL_SOURCE_TYPES:
+            vertical_domains.append(domain)
+    total = len(rows)
+    unique_domains = sorted(set(domains))
+    vertical_total = len(vertical_domains)
+    return {
+        "total": total,
+        "unique_domains": len(unique_domains),
+        "domains": unique_domains,
+        "configured_domains": len(set(configured_domains)),
+        "unconfigured_domains": len(set(unconfigured_domains)),
+        "vertical_items": vertical_total,
+        "vertical_share": round(vertical_total / total, 4) if total else 0.0,
+    }
+
+
+def _source_diversity_errors(stats: dict, allow_low_output: bool) -> list[str]:
+    if stats["total"] < 6:
+        return []
+    errors = []
+    if stats["unique_domains"] < 4:
+        errors.append(f"readable source domains below minimum ({stats['unique_domains']} < 4)")
+    if stats["unconfigured_domains"] < 2:
+        errors.append(f"unconfigured readable source domains below minimum ({stats['unconfigured_domains']} < 2)")
+    if stats["vertical_share"] > 0.6 and not allow_low_output:
+        errors.append(f"vertical source share too high ({stats['vertical_share']} > 0.6)")
+    return errors
+
+
+def _load_source_weights(path: str | None) -> dict:
+    if not path:
+        return {"source_weights": {}, "default": {"source_type": "unknown", "base_evidence_level": "D", "reliability_score": 0.4}}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return yaml.safe_load(handle) or {}
+    except FileNotFoundError:
+        return {"source_weights": {}, "default": {"source_type": "unknown", "base_evidence_level": "D", "reliability_score": 0.4}}
+
+
+def _is_configured_domain(domain: str, weights: dict) -> bool:
+    for configured in (weights.get("source_weights") or {}):
+        if domain == configured or domain.endswith("." + configured):
+            return True
+    return False
 
 
 def _discovery_attempt_stats(path: str) -> dict:

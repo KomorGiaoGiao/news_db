@@ -1,4 +1,43 @@
 query_sets:
+  hard_news_core:
+    description: 硬新闻 few-shot 搜索桶。这里是搜索方向样例，不是白名单；执行时必须按主体、地区、同义词和二跳实体继续扩展。目标是发现目标日期发生、公告或报道，且有具体主体和动作的家办/家族资本生态新闻。
+    queries:
+      - '"family office" "{date}" appointment OR appoints OR hires OR joins'
+      - '"multi-family office" "{date}" launch OR acquisition OR merger OR relocation'
+      - '"single family office" "{date}" exemption OR framework OR regulation'
+      - '"private bank" "{date}" UHNW team family office'
+      - '"family-controlled company" "{date}" board OR stake OR privatization'
+      - '"founding family" "{date}" sells stake OR succession OR board'
+      - '"family business" "{date}" succession OR chairman OR board'
+      - '"family office" "{date}" lawsuit OR court OR regulatory OR investigation'
+      - '"family trust" "{date}" dispute OR court OR litigation'
+      - '"family office" "{date}" investment OR fund OR JV OR direct investment'
+      - '"family office" "{date}" real estate JV OR private equity OR venture capital'
+      - '"family office" "{date}" Hong Kong OR Singapore OR Dubai OR Abu Dhabi'
+      - '"family office" "{date}" tax incentive OR exemption OR investment promotion'
+      - '"家族办公室" "{date}" 任命 OR 加入 OR 设立 OR 收购 OR 迁址'
+      - '"家族企业" "{date}" 控制权 OR 传承 OR 董事会 OR 股权 OR 私有化'
+      - '"家族信托" "{date}" 诉讼 OR 纠纷 OR 法院 OR 调查'
+
+  research_observation_core:
+    description: 研究观察 few-shot 搜索桶。这里是样例，不是边界；执行时必须扩展到专业机构、律所、税务/信托服务商、官方解释和可信媒体。目标是发现目标日期发布、直接服务家办治理或运营的框架/观察文章。
+    queries:
+      - '"family office governance" "{date}"'
+      - '"family office" "{date}" prenup OR divorce risk OR succession tool'
+      - '"SFO" "{date}" regulatory framework OR setup path OR exemption'
+      - '"MFO" "{date}" regulatory framework OR setup path'
+      - '"single family office" "{date}" trust foundation structure'
+      - '"family wealth" "{date}" trust OR foundation OR estate planning'
+      - '"family office" "{date}" AI OR cybersecurity OR data governance'
+      - '"family wealth" "{date}" privacy OR data rights OR cyber risk'
+      - '"family office" "{date}" cross-border tax OR residency OR citizenship'
+      - '"family office" "{date}" operations OR internal controls OR service provider'
+      - '"UHNW family" "{date}" wealth planning OR governance'
+      - '"家办治理" "{date}" 婚前协议 OR 离婚风险 OR 传承工具'
+      - '"单一家办" "{date}" 监管框架 OR 设立路径 OR 豁免'
+      - '"家族办公室" "{date}" AI OR 网络安全 OR 数据权限 OR 家族隐私'
+      - '"家族办公室" "{date}" 跨境税务 OR 身份规划 OR 架构选择'
+
   freeform_open_sprint:
     description: 反机械流程的第一轮自然语言宽搜。先像研究员一样找“某日全球家办圈有什么值得看”，把家办直接新闻和高度相关生态信号都放入素材篮子，再交给后续门分层筛选。
     queries:

@@ -8,6 +8,8 @@ def test_tool_registry_lists_strict_daily_toolchain():
     tools = {tool["name"]: tool for tool in registry["tools"]}
     for name in [
         "discovery-attempts",
+        "record-open-search-results",
+        "check-open-search-coverage",
         "candidate-map",
         "check-discovery-depth",
         "source-patrol",
@@ -28,6 +30,9 @@ def test_tool_registry_lists_strict_daily_toolchain():
     assert "render-report" not in tools
     assert "run-strict-daily" not in tools
     assert "data/run_logs/*.discovery.attempts.jsonl" in tools["discovery-attempts"]["outputs"]
+    assert "data/raw/search_results/*.open_search_results.jsonl" in tools["record-open-search-results"]["outputs"]
+    assert "data/run_logs/*.discovery.resolutions.jsonl" in tools["record-open-search-results"]["outputs"]
+    assert "data/run_logs/*.open_search_coverage.json" in tools["check-open-search-coverage"]["outputs"]
     assert "data/run_logs/*.candidate_map.jsonl" in tools["candidate-map"]["outputs"]
     assert "data/run_logs/*.discovery_depth.json" in tools["check-discovery-depth"]["outputs"]
     assert "data/run_logs/*.attempts.jsonl" in tools["source-sweep"]["outputs"]

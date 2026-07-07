@@ -4,6 +4,12 @@
 
 目标：先像研究员一样打开搜索空间，生成至少 25 条候选。不要从 source-sweep、配置源列表或单一 `family office` 字面词开局。
 
+`configs/discovery_queries.yaml` 是 few-shot seed 和覆盖提醒，不是搜索白名单。执行时不要机械“跑完 YAML”；要从 seed 继续扩展同义词、地区、中文词、实体词、动作词和二跳 query。一个 query set 只有在真实搜索结果、打开 URL、采用/剔除理由写入 open search results / candidate-map 后，才算完成。
+
+开放搜索必须落盘。代理搜到的结果先写入 `data/run_logs/<run_id>.agent_open_search_results.jsonl`，再运行 `foi record-open-search-results` 生成 `data/raw/search_results/<run_id>.open_search_results.jsonl` 和 `data/run_logs/<run_id>.discovery.resolutions.jsonl`。没有这两个文件，视为还没完成开放搜索。
+
+落盘后必须跑 `foi check-open-search-coverage`。如果 records、adopted、query sets、配置外域名、opened URL、rejected-with-reason、hard_news 或 research_observation 任一不足，继续开放搜索；不得进入 candidate-map 或配置源巡检。
+
 ## 候选地图硬门
 
 Stage 1 结束前必须形成候选地图；没有候选地图，不许进入 source-patrol/source-sweep。
@@ -29,10 +35,36 @@ notes:
 最低要求：
 
 - 目标至少 25 条候选；少于 25 条时记录补搜路径和仍不足的原因，并继续扩散。
+- 硬新闻层至少 3 条候选，研究观察层至少 2 条候选；两层都必须来自真实搜索结果，不是只生成 query 清单。
 - 覆盖至少 8 类：家办本体/SFO/MFO、私人财富/UHNW/private banking、亚洲与中东金融中心/家办税制、外汇/资本市场准入/离岸交易/MSCI/跨境流动性、税务/信托/儿童账户/赠与/传承规划、家族企业控制权/继承/治理、慈善/基金会/影响力投资、诉讼/监管/争议/声誉风险。
 - 每个 query 记录 result_count、采用/剔除理由。
+- 每个 adopted/rejected URL 先进入 `agent_open_search_results.jsonl`；只写自然语言总结不算候选发现完成。
+- 不要让 Family Wealth Report、WealthBriefing 等垂直源霸榜；候选池必须保留配置外来源、官方源、一级媒体、区域本地源和专业服务机构来源。
 - 不得只用 `site:` query；不得只搜配置源；不得只搜 `family office`。
-- 必须使用 `configs/discovery_queries.yaml` 里的 query set，不能只跑本文件的示例 query。至少展开 `freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`。
+- 必须使用 `configs/discovery_queries.yaml` 里的 query set 作为 seed，不能只跑本文件的示例 query。至少展开 `hard_news_core`、`research_observation_core`、`freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`。
+
+## A/B 核心搜索层
+
+### A. 硬新闻正文 seed
+
+目标日期发生、公告或报道，且有具体主体和动作：
+
+- 人员任命、离职、加入。
+- 家办、多家办、私人银行 UHNW 团队设立、收购、合并、迁址。
+- 家族企业控制权、传承、董事会、股权、私有化。
+- 监管、诉讼、法院、制裁、调查、合规整改。
+- 家办投资、地产 JV、基金、直接投资、资产配置动作。
+- 区域家办中心政策、税制、招商、豁免框架。
+
+### B. 研究观察正文 seed
+
+目标日期发布，主题直接服务家办治理或运营：
+
+- 家办治理、婚前协议/离婚风险、传承工具。
+- SFO/MFO 监管框架、设立路径、信托/基金会结构。
+- AI、网络安全、数据权限、家族隐私、信托文件泄露。
+- 跨境税务、身份、家族办公室架构选择。
+- 家办运营、内控、人才、服务商选择。
 
 ## 第一批普通语义搜索
 

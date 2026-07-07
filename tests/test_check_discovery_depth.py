@@ -86,7 +86,7 @@ def test_check_discovery_depth_passes_when_research_is_broad_and_auditable(tmp_p
     out = tmp_path / "discovery_depth.json"
     query_sets = sorted(REQUIRED_QUERY_SETS)
     rows = []
-    for index in range(1, 41):
+    for index in range(1, 51):
         rows.append(_candidate_row(index, query_sets[(index - 1) % len(query_sets)]))
     for index in range(1, 11):
         rows.append(_rejected_row(index, query_sets[(index - 1) % len(query_sets)]))
@@ -95,9 +95,11 @@ def test_check_discovery_depth_passes_when_research_is_broad_and_auditable(tmp_p
     payload = check_discovery_depth(str(candidate_map), str(out))
 
     assert payload["decision"] == "PASS"
-    assert payload["candidates"] == 40
+    assert payload["candidates"] == 50
     assert payload["query_sets"] == len(REQUIRED_QUERY_SETS)
     assert payload["freeform_open_sprint_candidates"] >= 5
+    assert payload["hard_news_candidates"] >= 3
+    assert payload["research_observation_candidates"] >= 2
     assert payload["opened_urls"] == 12
     assert payload["second_hop_or_corroborated"] == 5
     assert payload["unconfigured_sources"] >= 5
@@ -134,6 +136,10 @@ def test_check_discovery_depth_cli_outputs_json(tmp_path):
             "--min-non-literal-queries",
             "1",
             "--min-rejected-with-reason",
+            "0",
+            "--min-hard-news-candidates",
+            "0",
+            "--min-research-observation-candidates",
             "0",
             "--json",
         ],

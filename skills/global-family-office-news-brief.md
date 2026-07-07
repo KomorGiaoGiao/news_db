@@ -6,7 +6,9 @@
 
 一句话定位：这不是“跑配置源日报”，而是“研究员式发现 + 机器可追溯审计”。配置源是兜底覆盖，不是搜索围栏；工具链是防漏和归档，不是发现主路径。
 
-研究员式简报必须同时有自然语言宽搜、分类开放发现、配置源真实巡检和配置外搜索记录；先做 `freeform_open_sprint` 和分类开放发现，再用 source-patrol 对配置源逐源读取兜底。
+研究员式简报必须同时有自然语言宽搜、分类开放发现、配置源真实巡检和配置外搜索记录；先做 `hard_news_core`、`research_observation_core`、`freeform_open_sprint` 和分类开放发现，再用 source-patrol 对配置源逐源读取兜底。
+
+`configs/discovery_queries.yaml` 是 few-shot seed 和覆盖提醒，不是 allowlist、白名单或完整题库。执行时必须基于 seed 自己扩展同义词、地区、中文词、实体词、动作词和二跳 query；真正硬卡的是 `open_search_results -> candidate-map -> check-discovery-depth` 的落盘证据，不是 seed query 是否机械跑完。
 
 ## 何时使用
 
@@ -137,6 +139,7 @@ date_mismatch_reason:
 硬要求：
 
 - `candidate-map` 中至少 5 条候选来自 `query_set=freeform_open_sprint`。
+- `candidate-map` 中至少 3 条候选来自硬新闻层或 `content_tier=hard_news`，至少 2 条来自研究观察层或 `content_tier=research_observation`。
 - 这一轮必须先于 source-patrol/source-sweep。
 - 不要在这一轮过早判断“不是硬新闻所以不要”；先保留为 `same_day_observation` 或 `ecosystem_background`，再交给日期门和编辑门。
 - 不能把背景伪装成严格主文；宽搜只负责扩大素材面。
@@ -161,6 +164,13 @@ date_mismatch_reason:
 
 目标：先像研究员一样找候选，而不是像表格员一样扫域名。进入本阶段必须读取 `skills/candidate-discovery.md`，先生成结构化 discovery attempts，再按其中规则用 live web search 填写结果并生成候选地图。
 
+`hard_news_core` 和 `research_observation_core` 是两层核心搜索 few-shot：
+
+- A 层硬新闻：人事、家办/多家办/私人银行 UHNW 团队设立收购合并迁址、家族企业控制权/传承/董事会/股权/私有化、监管诉讼法院制裁调查合规整改、家办投资/JV/基金/直接投资/配置动作、区域家办中心政策税制招商豁免。
+- B 层研究观察：家办治理、婚前协议/离婚风险/传承工具、SFO/MFO 监管框架/设立路径/信托基金会结构、AI/网络安全/数据权限/家族隐私/信托文件泄露、跨境税务/身份/架构选择、家办运营/内控/人才/服务商选择。
+
+这两层不是限制；它们规定“必须覆盖这些意图”，不规定“只能搜这些 query”。
+
 先生成 attempts：
 
 ```bash
@@ -173,7 +183,36 @@ PYTHONPATH=. .venv/bin/python -m tools.foi discovery-attempts \
   --json
 ```
 
-然后执行 live/open web search。`pending_live_search` 只是 discovery-attempts 的初始状态；required query sets 的核心 query 必须真实执行并用 `foi resolve-discovery-attempts` 回填为 `success_relevant`、`success_no_relevant`、`failed`、`blocked_paywall` 或 `not_machine_readable`，填写 `attempted/result_count/adopted_count/excluded_count/checked_url_or_search/failure_reason/notes`。非核心长尾 query 可以标为 `backlog_optional`，但必须写明原因；只在 run_log 写 batch 名不算完成。
+然后执行 live/open web search。`pending_live_search` 只是 discovery-attempts 的初始状态；required query sets 的核心 query 必须真实执行，并先把采用/剔除结果写成 `data/run_logs/YYYY-MM-DD.global_fo_daily.agent_open_search_results.jsonl`，再用 `foi record-open-search-results` 同时落成 raw results 和 discovery resolutions。正式日报不得只在上下文或 run_log 里说“搜过”。
+
+`agent_open_search_results.jsonl` 每行至少包含：
+
+```json
+{"query":"...","query_set":"hard_news_core","decision":"adopt","result_count":5,"url":"https://...","title":"...","snippet":"...","published_at":"2026-07-06","opened_url":"https://...","follow_up_queries":["..."],"corroboration_status":"promoted"}
+{"query":"...","query_set":"hard_news_core","decision":"reject","result_count":5,"url":"https://...","title":"...","rejection_reason":"日期不符或家办相关性不足"}
+```
+
+落盘命令：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi record-open-search-results \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --input data/run_logs/YYYY-MM-DD.global_fo_daily.agent_open_search_results.jsonl \
+  --results-out data/raw/search_results/YYYY-MM-DD.global_fo_daily.open_search_results.jsonl \
+  --resolutions-out data/run_logs/YYYY-MM-DD.global_fo_daily.discovery.resolutions.jsonl \
+  --json
+```
+
+落盘后先跑开放搜索覆盖预检；REVISE 时不得进入 candidate-map/source-patrol/source-sweep，必须继续扩展配置外普通 web、官方源、一级媒体、区域本地源、公司公告、律所/税务/信托服务商：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi check-open-search-coverage \
+  --input data/run_logs/YYYY-MM-DD.global_fo_daily.agent_open_search_results.jsonl \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.open_search_coverage.json \
+  --json
+```
+
+然后用 `foi resolve-discovery-attempts` 回填为 `success_relevant`、`success_no_relevant`、`failed`、`blocked_paywall` 或 `not_machine_readable`，填写 `attempted/result_count/adopted_count/excluded_count/checked_url_or_search/failure_reason/notes`。非核心长尾 query 可以标为 `backlog_optional`，但必须写明原因；只在 run_log 写 batch 名不算完成。
 
 回填示例：
 
@@ -190,7 +229,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi resolve-discovery-attempts \
 - 没有候选地图，不许进入 source-patrol/source-sweep。
 - 候选地图必须由 `foi candidate-map` 生成，并用 `foi check-discovery-depth` 检查；REVISE 时不许进入 source-patrol/source-sweep。
 - 候选发现必须包含普通语义搜索、日期变体、语义扩展、主题定向和垂直源定向。
-- 必须把 `configs/discovery_queries.yaml` 里的宽召回 query set 当成 Stage 1 输入，而不是只参考 `candidate-discovery.md` 的示例 query。至少覆盖 `freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`，用于捕捉不直接写 family office 但影响家办配置、税务、传承、币种和市场准入的线索。
+- 必须把 `configs/discovery_queries.yaml` 里的 query set 当成 Stage 1 seed，而不是 allowlist。至少覆盖 `hard_news_core`、`research_observation_core`、`freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`，用于捕捉不直接写 family office 但影响家办配置、税务、传承、币种和市场准入的线索。
 - Stage 1 目标至少形成 25 条 `candidate_map` 候选；少于 25 条时不得直接进入 source-patrol/source-sweep，必须继续扩散并记录为什么仍不足。
 - 候选发现必须覆盖至少 8 组：家办本体/SFO/MFO，私人财富/UHNW/private banking，亚洲与中东金融中心/家办税制，外汇/资本市场准入/离岸交易/MSCI/跨境流动性，税务/信托/儿童账户/赠与/传承规划，家族企业控制权/继承/治理，慈善/基金会/影响力投资，诉讼/监管/争议/声誉风险。
 - 每个 query 记录 result_count、采用/剔除理由。
@@ -212,7 +251,9 @@ PYTHONPATH=. .venv/bin/python -m tools.foi check-discovery-depth \
   --json
 ```
 
-默认深度门要求至少 25 条候选、8 个 query set、8 个打开过的 URL、4 个二跳/补证、3 个配置外来源、5 个非 `family office` 字面 query、5 条有理由剔除记录，且 `freeform_open_sprint` 至少贡献 5 条候选。它检查的是研究强度，不是最终日报质量。
+默认深度门要求至少 25 条候选、8 个 query set、8 个打开过的 URL、4 个二跳/补证、3 个配置外来源、5 个非 `family office` 字面 query、5 条有理由剔除记录，且 `freeform_open_sprint` 至少贡献 5 条候选，硬新闻层至少 3 条候选，研究观察层至少 2 条候选。它检查的是研究强度，不是最终日报质量。
+
+最终质量门还会检查来源多样性：当可读项达到 6 条以上时，唯一来源域名至少 4 个，配置外可读来源域名至少 2 个，垂直家办/财富媒体占比不得超过 60%。Family Wealth Report、WealthBriefing 等可以使用，但不能霸榜；如果当天确实低产出，需要在 run_log 写清扩散和人工接受理由。
 
 ## Stage 2：二跳追证
 
@@ -447,7 +488,8 @@ PYTHONPATH=. .venv/bin/python -m tools.foi check-brief-quality \
 - 7 分以上：主文。
 - 6 分：可进主文或观察，取决于日期和相关性。
 - 5 分：观察/背景。
-- 4 分以下：通常剔除。
+- 3-4 分：保留在候选池供日期门和编辑门处理，通常只作弱背景或审计线索。
+- 2 分以下：通常剔除。
 
 ## 证据和敏感信息
 

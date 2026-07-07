@@ -38,7 +38,7 @@ def test_build_research_candidates_scores_and_classifies(tmp_path):
             _search_result(
                 url="https://example.com/generic",
                 title="General finance marketing tips",
-                snippet="Generic content with no family office signal.",
+                snippet="Generic content about budgeting tips for retail consumers.",
                 query="finance",
                 rank=20,
             ),
@@ -184,6 +184,59 @@ def test_build_research_candidates_does_not_score_from_query_only(tmp_path):
 
     assert count == 0
     assert list(read_jsonl(out)) == []
+
+
+def test_build_research_candidates_keeps_wide_ecosystem_background_by_default(tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "candidates.jsonl"
+    write_jsonl(
+        input_path,
+        [
+            _search_result(
+                url="https://example.com/cyber-family-wealth",
+                title="Cybersecurity risks rise for wealthy families",
+                snippet="Advisers warn that cybersecurity, data governance and family wealth privacy are becoming operating risks.",
+                query='"family office" "cybersecurity" "July 2, 2026"',
+                query_set="freeform_open_sprint",
+                published_at="2026-07-02T00:00:00Z",
+                rank=6,
+            )
+        ],
+    )
+
+    count = build_research_candidates(str(input_path), "2026-07-02", str(out))
+
+    records = list(read_jsonl(out))
+    assert count == 1
+    assert records[0]["category"] == "industry_infrastructure"
+    assert records[0]["score"] >= 3
+    assert records[0]["eligible_for_daily_main"] is True
+
+
+def test_build_research_candidates_keeps_macro_market_structure_signal(tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "candidates.jsonl"
+    write_jsonl(
+        input_path,
+        [
+            _search_result(
+                url="https://example.com/korea-currency",
+                title="South Korea expands currency trading access",
+                snippet="The change affects offshore transactions, MSCI developed market access and cross-border wealth execution.",
+                query='"currency trading" "wealth management" "July 2, 2026"',
+                query_set="private_wealth_macro_en",
+                published_at="2026-07-02T00:00:00Z",
+                rank=8,
+            )
+        ],
+    )
+
+    count = build_research_candidates(str(input_path), "2026-07-02", str(out))
+
+    records = list(read_jsonl(out))
+    assert count == 1
+    assert records[0]["category"] == "regional_migration"
+    assert records[0]["score"] >= 3
 
 
 def test_research_candidates_cli(tmp_path):

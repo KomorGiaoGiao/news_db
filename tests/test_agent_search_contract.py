@@ -12,10 +12,13 @@ def test_research_brief_skill_requires_open_discovery_beyond_configured_sources(
     text = _read("skills/global-family-office-news-brief.md")
 
     assert "研究员式简报必须同时有自然语言宽搜、分类开放发现、配置源真实巡检和配置外搜索记录" in text
-    assert "先做 `freeform_open_sprint` 和分类开放发现，再用 source-patrol 对配置源逐源读取兜底" in text
+    assert "先做 `hard_news_core`、`research_observation_core`、`freeform_open_sprint` 和分类开放发现，再用 source-patrol 对配置源逐源读取兜底" in text
+    assert "few-shot seed 和覆盖提醒，不是 allowlist、白名单或完整题库" in text
     assert "candidate-map 候选地图 -> check-discovery-depth 研究深度门" in text
     assert "freeform_open_sprint 自然语言宽搜" in text
     assert "candidate-map` 中至少 5 条候选来自 `query_set=freeform_open_sprint`" in text
+    assert "至少 3 条候选来自硬新闻层" in text
+    assert "至少 2 条来自研究观察层" in text
     assert "没有候选地图，不许进入 source-patrol/source-sweep" in text
     assert "REVISE 时不许进入 source-patrol/source-sweep" in text
     assert "## Workflow Stages" in text
@@ -52,8 +55,13 @@ def test_research_brief_skill_requires_open_discovery_beyond_configured_sources(
     assert "private_wealth_macro_en" in text
     assert "foi discovery-attempts" in text
     assert "freeform_open_sprint" in text
+    assert "hard_news_core" in text
+    assert "research_observation_core" in text
     assert "foi candidate-map" in text
     assert "foi check-discovery-depth" in text
+    assert "foi record-open-search-results" in text
+    assert "foi check-open-search-coverage" in text
+    assert "agent_open_search_results.jsonl" in text
     assert "pending_live_search" in text
     assert "macro_market_structure_booster" in text
     assert "follow_up_queries" in text
@@ -85,6 +93,9 @@ def test_agent_entrypoint_and_registry_do_not_make_source_pool_a_boundary():
     assert "REVISE 时不得进入 source-patrol 后续日报链路" in registry
     assert "--source-patrol-attempts" in registry
     assert "discovery-attempts" in registry
+    assert "record-open-search-results" in registry
+    assert "check-open-search-coverage" in registry
+    assert "搜了但没有进入链路" in registry
     assert "低产出日报" in registry
     assert "只搜 `source-sweep` 列出的域名不可放行" in review
     assert "没有 `source-patrol` 真实逐源巡检也不可放行" in review
@@ -116,6 +127,8 @@ def test_daily_instructions_put_quality_gate_before_db_and_report():
     assert "--discovery-attempts" in daily
     assert "只有少量信息 | 不可直接放行" in review
     assert "candidate-map -> check-discovery-depth" in readme
+    assert "record-open-search-results" in readme
+    assert "check-open-search-coverage" in readme
     assert "research-candidates -> validate-dates -> editorial-gate -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief" in readme
 
 

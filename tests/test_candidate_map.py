@@ -94,3 +94,32 @@ def test_candidate_map_cli_outputs_json(tmp_path):
     assert payload["status"] == "success"
     assert payload["candidates"] == 1
     assert payload["out"] == str(out)
+
+
+def test_candidate_map_keeps_wide_discovery_ecosystem_signals(tmp_path):
+    input_path = tmp_path / "open_search_results.jsonl"
+    out = tmp_path / "candidate_map.jsonl"
+    write_jsonl(
+        input_path,
+        [
+            _raw_result(
+                url="https://example.com/korea-fx",
+                title="South Korea expands 24-hour currency trading window",
+                snippet="The market structure change may improve offshore transactions and capital market access.",
+                query='"currency trading" "July 6 2026" "wealth management"',
+                query_set="private_wealth_macro_en",
+                source_name="Example Markets",
+                boundary="manual_open_web; unconfigured_source",
+                follow_up_queries=[],
+                corroboration_status="",
+            )
+        ],
+    )
+
+    stats = build_candidate_map(str(input_path), "2026-07-06", str(out))
+
+    rows = list(read_jsonl(out))
+    assert stats["candidates"] == 1
+    assert rows[0]["status"] == "candidate"
+    assert rows[0]["category"] == "regional_migration"
+    assert rows[0]["score"] >= 3

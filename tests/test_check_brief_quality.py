@@ -65,10 +65,32 @@ def _write_passing_patrol(path):
     )
 
 
+def _write_passing_patrol_for_domains(path, domains):
+    write_jsonl(
+        path,
+        [
+            {
+                "domain": domain,
+                "attempted": True,
+                "status": "success_no_relevant",
+                "entrypoints": [f"https://{domain}/"],
+                "items_seen": 1,
+                "pages_read": 1,
+                "followed_links": 0,
+                "adopted_count": 0,
+                "excluded_count": 1,
+                "failure_reason": "",
+            }
+            for domain in domains
+        ],
+    )
+
+
 def _write_source_config(path, domains=("caproasia.com",)):
     body = "source_weights:\n" + "".join(
         f"  {domain}:\n    source_type: family_office_vertical_media\n    reliability_score: 0.8\n" for domain in domains
     )
+    body += "default:\n  source_type: unknown\n  base_evidence_level: D\n  reliability_score: 0.4\n"
     path.write_text(body, encoding="utf-8")
 
 
@@ -91,6 +113,8 @@ def _write_passing_seen(path):
 def _write_passing_discovery(path):
     rows = []
     for query_set in [
+        "hard_news_core",
+        "research_observation_core",
         "freeform_open_sprint",
         "batch0_family_capital_ecosystem_en",
         "private_wealth_macro_en",
@@ -117,6 +141,8 @@ def _write_passing_discovery(path):
 def _write_discovery_with_optional_backlog(path):
     rows = []
     for query_set in [
+        "hard_news_core",
+        "research_observation_core",
         "freeform_open_sprint",
         "batch0_family_capital_ecosystem_en",
         "private_wealth_macro_en",
@@ -511,8 +537,92 @@ def test_check_brief_quality_allows_optional_discovery_backlog_after_core_covera
     )
 
     assert stats["decision"] == "PASS"
-    assert stats["discovery"]["backlog_optional"] == 8
+    assert stats["discovery"]["backlog_optional"] == 10
     assert stats["discovery_errors"] == []
+
+
+def test_check_brief_quality_revises_when_vertical_sources_dominate(tmp_path):
+    gated = tmp_path / "gated.jsonl"
+    run_log = tmp_path / "run_log.md"
+    out = tmp_path / "quality.json"
+    patrol = tmp_path / "source_patrol.attempts.jsonl"
+    seen = tmp_path / "source_patrol.seen.jsonl"
+    discovery = tmp_path / "discovery.attempts.jsonl"
+    config = tmp_path / "source_weights.yaml"
+    write_jsonl(
+        gated,
+        [
+            _candidate(title_zh=f"垂直源 {index}", source_url=f"https://familywealthreport.com/article.php/{index}")
+            for index in range(1, 7)
+        ],
+    )
+    run_log.write_text(FULL_LOW_OUTPUT_LOG, encoding="utf-8")
+    _write_passing_patrol(patrol)
+    _write_passing_seen(seen)
+    _write_discovery_with_optional_backlog(discovery)
+    _write_source_config(config, ("familywealthreport.com",))
+
+    stats = check_brief_quality(
+        str(gated),
+        str(run_log),
+        str(out),
+        min_main_items=1,
+        min_readable_items=1,
+        min_candidate_items=0,
+        source_patrol_attempts=str(patrol),
+        source_config=str(config),
+        source_patrol_seen=str(seen),
+        discovery_attempts=str(discovery),
+    )
+
+    assert stats["decision"] == "REVISE"
+    assert stats["source_diversity"]["vertical_share"] == 1.0
+    assert any("vertical source share too high" in error for error in stats["source_diversity_errors"])
+    assert any("unconfigured readable source domains below minimum" in error for error in stats["source_diversity_errors"])
+
+
+def test_check_brief_quality_passes_with_mixed_configured_and_open_sources(tmp_path):
+    gated = tmp_path / "gated.jsonl"
+    run_log = tmp_path / "run_log.md"
+    out = tmp_path / "quality.json"
+    patrol = tmp_path / "source_patrol.attempts.jsonl"
+    seen = tmp_path / "source_patrol.seen.jsonl"
+    discovery = tmp_path / "discovery.attempts.jsonl"
+    config = tmp_path / "source_weights.yaml"
+    write_jsonl(
+        gated,
+        [
+            _candidate(title_zh="垂直源 1", source_url="https://familywealthreport.com/article.php/1"),
+            _candidate(title_zh="垂直源 2", source_url="https://wealthbriefing.com/html/article.php/2"),
+            _candidate(title_zh="官方源", source_url="https://mas.gov.sg/news/item"),
+            _candidate(title_zh="开放源 1", source_url="https://example.com/open-1"),
+            _candidate(title_zh="开放源 2", source_url="https://another.example/open-2"),
+            _candidate(title_zh="开放源 3", source_url="https://third.example/open-3"),
+        ],
+    )
+    run_log.write_text(FULL_LOW_OUTPUT_LOG, encoding="utf-8")
+    _write_passing_patrol_for_domains(patrol, ("familywealthreport.com", "wealthbriefing.com", "mas.gov.sg"))
+    _write_passing_seen(seen)
+    _write_discovery_with_optional_backlog(discovery)
+    _write_source_config(config, ("familywealthreport.com", "wealthbriefing.com", "mas.gov.sg"))
+
+    stats = check_brief_quality(
+        str(gated),
+        str(run_log),
+        str(out),
+        min_main_items=1,
+        min_readable_items=1,
+        min_candidate_items=0,
+        source_patrol_attempts=str(patrol),
+        source_config=str(config),
+        source_patrol_seen=str(seen),
+        discovery_attempts=str(discovery),
+    )
+
+    assert stats["decision"] == "PASS"
+    assert stats["source_diversity"]["unique_domains"] == 6
+    assert stats["source_diversity"]["unconfigured_domains"] == 3
+    assert stats["source_diversity_errors"] == []
 
 
 def test_foi_check_brief_quality_cli_defaults_are_aggressive(tmp_path):

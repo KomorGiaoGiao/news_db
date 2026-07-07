@@ -11,6 +11,8 @@ from tools.common.time import utc_now_iso
 
 DEFAULT_DISCOVERY_CONFIG = "configs/discovery_queries.yaml"
 DEFAULT_REQUIRED_QUERY_SETS = [
+    "hard_news_core",
+    "research_observation_core",
     "freeform_open_sprint",
     "batch0_family_capital_ecosystem_en",
     "private_wealth_macro_en",

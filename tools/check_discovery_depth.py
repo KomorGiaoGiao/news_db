@@ -7,6 +7,8 @@ from tools.common.jsonl import read_jsonl
 
 
 REQUIRED_QUERY_SETS = {
+    "hard_news_core",
+    "research_observation_core",
     "freeform_open_sprint",
     "batch0_family_capital_ecosystem_en",
     "private_wealth_macro_en",
@@ -28,6 +30,8 @@ def check_discovery_depth(
     min_unconfigured_sources: int = 3,
     min_non_literal_queries: int = 5,
     min_rejected_with_reason: int = 5,
+    min_hard_news_candidates: int = 3,
+    min_research_observation_candidates: int = 2,
 ) -> dict:
     rows = list(read_jsonl(candidate_map))
     candidates = [row for row in rows if row.get("status") == "candidate"]
@@ -43,6 +47,16 @@ def check_discovery_depth(
     }
     freeform_candidates = [
         row for row in candidates if str(row.get("query_set") or "") == "freeform_open_sprint"
+    ]
+    hard_news_candidates = [
+        row for row in candidates
+        if str(row.get("query_set") or "") == "hard_news_core"
+        or str(row.get("content_tier") or row.get("main_type") or "") == "hard_news"
+    ]
+    research_observation_candidates = [
+        row for row in candidates
+        if str(row.get("query_set") or "") == "research_observation_core"
+        or str(row.get("content_tier") or row.get("main_type") or "") == "research_observation"
     ]
     rejected_with_reason = [row for row in rejected if row.get("rejection_reason")]
     missing_required_query_sets = sorted(REQUIRED_QUERY_SETS - query_sets)
@@ -63,6 +77,13 @@ def check_discovery_depth(
         errors.append(f"non-family-office-literal query count below minimum ({len(non_literal_queries)} < {min_non_literal_queries})")
     if len(freeform_candidates) < 5:
         errors.append(f"freeform_open_sprint candidates below minimum ({len(freeform_candidates)} < 5)")
+    if len(hard_news_candidates) < min_hard_news_candidates:
+        errors.append(f"hard_news candidates below minimum ({len(hard_news_candidates)} < {min_hard_news_candidates})")
+    if len(research_observation_candidates) < min_research_observation_candidates:
+        errors.append(
+            "research_observation candidates below minimum "
+            f"({len(research_observation_candidates)} < {min_research_observation_candidates})"
+        )
     if len(rejected_with_reason) < min_rejected_with_reason:
         errors.append(f"rejected-with-reason count below minimum ({len(rejected_with_reason)} < {min_rejected_with_reason})")
     payload = {
@@ -79,6 +100,8 @@ def check_discovery_depth(
         "unconfigured_sources": len(unconfigured),
         "non_literal_queries": len(non_literal_queries),
         "freeform_open_sprint_candidates": len(freeform_candidates),
+        "hard_news_candidates": len(hard_news_candidates),
+        "research_observation_candidates": len(research_observation_candidates),
         "rejected_with_reason": len(rejected_with_reason),
         "errors": errors,
     }
@@ -99,6 +122,8 @@ def main() -> int:
     parser.add_argument("--min-unconfigured-sources", type=int, default=3)
     parser.add_argument("--min-non-literal-queries", type=int, default=5)
     parser.add_argument("--min-rejected-with-reason", type=int, default=5)
+    parser.add_argument("--min-hard-news-candidates", type=int, default=3)
+    parser.add_argument("--min-research-observation-candidates", type=int, default=2)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     stats = check_discovery_depth(
@@ -111,6 +136,8 @@ def main() -> int:
         args.min_unconfigured_sources,
         args.min_non_literal_queries,
         args.min_rejected_with_reason,
+        args.min_hard_news_candidates,
+        args.min_research_observation_candidates,
     )
     payload = {"status": "success", "out": args.out, **stats}
     if args.json:
