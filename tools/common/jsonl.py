@@ -33,3 +33,14 @@ def write_jsonl(path: str | Path, records: Iterable[dict]) -> int:
             count += 1
     return count
 
+
+def append_jsonl(path: str | Path, records: Iterable[dict]) -> int:
+    jsonl_path = ensure_parent(path)
+    count = 0
+    with jsonl_path.open("a", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
+            handle.write("\n")
+            count += 1
+        handle.flush()
+    return count

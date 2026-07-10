@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from tools.init_db import init_db
 from tools.candidate_map import build_candidate_map
+from tools.build_source_fetch_routes import build_source_fetch_routes
 from tools.check_brief_quality import check_brief_quality
 from tools.check_discovery_depth import check_discovery_depth
 from tools.check_open_search_coverage import check_open_search_coverage
@@ -13,7 +19,10 @@ from tools.common.db import connect, initialize_database
 from tools.discovery_attempts import build_discovery_attempts
 from tools.ingest import ingest_records
 from tools.editorial_gate import apply_editorial_gate
+from tools.extract_article_text import extract_articles
+from tools.fetch_article import fetch_articles
 from tools.normalize_research_items import normalize_research_items
+from tools.open_search import run_open_search
 from tools.recover import recover_release_locks, recover_retry_failed
 from tools.record_open_search_results import record_open_search_results
 from tools.research_candidates import build_research_candidates
@@ -318,8 +327,19 @@ def command_source_patrol(args: argparse.Namespace) -> int:
         args.deadline_seconds,
         args.timeout,
         args.user_agent,
+        args.proxy,
+        firecrawl_api_key=getattr(args, "firecrawl_api_key", None),
+        no_firecrawl=getattr(args, "no_firecrawl", False),
+        firecrawl_budget=getattr(args, "firecrawl_budget", 200),
+        fetch_route_config=getattr(args, "fetch_route_config", None),
     )
     _print({"status": "success", "run_id": args.run_id, **stats}, args.json)
+    return 0
+
+
+def command_build_source_fetch_routes(args: argparse.Namespace) -> int:
+    stats = build_source_fetch_routes(args.attempts, args.out)
+    _print({"status": "success", "attempts": args.attempts, **stats}, args.json)
     return 0
 
 
@@ -344,6 +364,88 @@ def command_record_open_search_results(args: argparse.Namespace) -> int:
         args.source_config,
     )
     _print({"status": "success", **stats}, args.json)
+    return 0
+
+
+def command_open_search(args: argparse.Namespace) -> int:
+    stats = run_open_search(
+        args.run_id,
+        args.date,
+        args.date_text,
+        args.out,
+        config=args.config,
+        query_sets=args.query_set,
+        date_text_alt=args.date_text_alt,
+        provider=args.provider,
+        api_key=args.firecrawl_api_key,
+        limit_per_query=args.limit_per_query,
+        max_queries=args.max_queries,
+        failures_out=args.failures_out,
+        source_config=args.source_config,
+        rate_limit_seconds=args.rate_limit_seconds,
+        request_timeout=args.request_timeout,
+        read_adopted_limit=args.read_adopted_limit,
+        user_agent=args.user_agent,
+        proxy=args.proxy,
+        firecrawl_scrape_api_key=args.firecrawl_scrape_api_key,
+        firecrawl_scrape_timeout_ms=args.firecrawl_scrape_timeout_ms,
+    )
+    _print({"status": "success", **stats}, args.json)
+    return 0
+
+
+def command_fetch_articles(args: argparse.Namespace) -> int:
+    count, failures = fetch_articles(
+        args.run_id,
+        args.input,
+        args.out,
+        args.html_dir,
+        args.timeout,
+        args.limit,
+        args.failures_out,
+        args.user_agent,
+        args.rate_limit_seconds,
+        args.proxy,
+        args.cached_content,
+        None if args.no_firecrawl else args.firecrawl_api_key,
+        args.firecrawl_timeout_ms,
+        args.max_content_chars,
+    )
+    _print(
+        {
+            "status": "success",
+            "run_id": args.run_id,
+            "input": args.input,
+            "out": args.out,
+            "html_dir": args.html_dir,
+            "count": count,
+            "failures": failures,
+        },
+        args.json,
+    )
+    return 0
+
+
+def command_extract_articles(args: argparse.Namespace) -> int:
+    count, skipped = extract_articles(
+        args.run_id,
+        args.input,
+        args.out,
+        args.min_text_length,
+        args.failures_out,
+        args.text_dir,
+    )
+    _print(
+        {
+            "status": "success",
+            "run_id": args.run_id,
+            "input": args.input,
+            "out": args.out,
+            "count": count,
+            "skipped": skipped,
+        },
+        args.json,
+    )
     return 0
 
 
@@ -511,7 +613,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--user-agent",
         default="FamilyOfficeIntelBot/0.1 (+local source patrol; respects paywalls)",
     )
+    source_patrol_parser.add_argument("--proxy")
+    source_patrol_parser.add_argument("--firecrawl-api-key", default=os.environ.get("FIRECRAWL_API_KEY"), help="Firecrawl API key (or set FIRECRAWL_API_KEY env var)")
+    source_patrol_parser.add_argument("--no-firecrawl", action="store_true", help="Disable Firecrawl fallback entirely")
+    source_patrol_parser.add_argument("--firecrawl-budget", type=int, default=200, help="Max Firecrawl calls per run (default: 200)")
+    source_patrol_parser.add_argument("--fetch-route-config", default="configs/source_fetch_routes.yaml", help="Persisted requests/Firecrawl source routing; missing file uses legacy requests-first fallback")
     source_patrol_parser.set_defaults(func=command_source_patrol)
+
+    fetch_routes_parser = subparsers.add_parser("build-source-fetch-routes", parents=[common])
+    fetch_routes_parser.add_argument("--attempts", required=True)
+    fetch_routes_parser.add_argument("--out", required=True)
+    fetch_routes_parser.set_defaults(func=command_build_source_fetch_routes)
 
     resolve_attempts_parser = subparsers.add_parser("resolve-attempts", parents=[common])
     resolve_attempts_parser.add_argument("--attempts", required=True)
@@ -532,6 +644,56 @@ def build_parser() -> argparse.ArgumentParser:
     record_open_parser.add_argument("--resolutions-out", required=True)
     record_open_parser.add_argument("--source-config", default="configs/source_weights.yaml")
     record_open_parser.set_defaults(func=command_record_open_search_results)
+
+    open_search_parser = subparsers.add_parser("open-search", parents=[common])
+    open_search_parser.add_argument("--run-id", required=True)
+    open_search_parser.add_argument("--date", required=True)
+    open_search_parser.add_argument("--date-text", required=True)
+    open_search_parser.add_argument("--date-text-alt")
+    open_search_parser.add_argument("--provider", choices=["codex", "firecrawl"], default="codex")
+    open_search_parser.add_argument("--out", required=True)
+    open_search_parser.add_argument("--config", default="configs/discovery_queries.yaml")
+    open_search_parser.add_argument("--query-set", action="append")
+    open_search_parser.add_argument("--limit-per-query", type=int, default=5)
+    open_search_parser.add_argument("--max-queries", type=int)
+    open_search_parser.add_argument("--failures-out")
+    open_search_parser.add_argument("--source-config", default="configs/source_weights.yaml")
+    open_search_parser.add_argument("--firecrawl-api-key", default=os.environ.get("FIRECRAWL_API_KEY"))
+    open_search_parser.add_argument("--rate-limit-seconds", type=float, default=0.0)
+    open_search_parser.add_argument("--request-timeout", type=int, default=45)
+    open_search_parser.add_argument("--read-adopted-limit", type=int, default=25)
+    open_search_parser.add_argument("--user-agent", default=os.environ.get("FOI_USER_AGENT", "FamilyOfficeIntelBot/0.1 (+local research; respects paywalls)"))
+    open_search_parser.add_argument("--proxy", default=os.environ.get("FOI_PROXY"))
+    open_search_parser.add_argument("--firecrawl-scrape-api-key", default=os.environ.get("FIRECRAWL_API_KEY"))
+    open_search_parser.add_argument("--firecrawl-scrape-timeout-ms", type=int, default=30000)
+    open_search_parser.set_defaults(func=command_open_search)
+
+    fetch_articles_parser = subparsers.add_parser("fetch-articles", parents=[common])
+    fetch_articles_parser.add_argument("--run-id", required=True)
+    fetch_articles_parser.add_argument("--input", required=True)
+    fetch_articles_parser.add_argument("--out", required=True)
+    fetch_articles_parser.add_argument("--html-dir", required=True)
+    fetch_articles_parser.add_argument("--timeout", type=int, default=20)
+    fetch_articles_parser.add_argument("--limit", type=int)
+    fetch_articles_parser.add_argument("--failures-out")
+    fetch_articles_parser.add_argument("--user-agent", default=os.environ.get("FOI_USER_AGENT", "FamilyOfficeIntelBot/0.1 (+local research; respects paywalls)"))
+    fetch_articles_parser.add_argument("--rate-limit-seconds", type=float, default=0.0)
+    fetch_articles_parser.add_argument("--proxy", default=os.environ.get("FOI_PROXY"))
+    fetch_articles_parser.add_argument("--cached-content")
+    fetch_articles_parser.add_argument("--firecrawl-api-key", default=os.environ.get("FIRECRAWL_API_KEY"))
+    fetch_articles_parser.add_argument("--no-firecrawl", action="store_true")
+    fetch_articles_parser.add_argument("--firecrawl-timeout-ms", type=int, default=30000)
+    fetch_articles_parser.add_argument("--max-content-chars", type=int, default=5_000_000)
+    fetch_articles_parser.set_defaults(func=command_fetch_articles)
+
+    extract_articles_parser = subparsers.add_parser("extract-articles", parents=[common])
+    extract_articles_parser.add_argument("--run-id", required=True)
+    extract_articles_parser.add_argument("--input", required=True)
+    extract_articles_parser.add_argument("--out", required=True)
+    extract_articles_parser.add_argument("--min-text-length", type=int, default=500)
+    extract_articles_parser.add_argument("--failures-out")
+    extract_articles_parser.add_argument("--text-dir")
+    extract_articles_parser.set_defaults(func=command_extract_articles)
 
     social_watchlist_parser = subparsers.add_parser("social-watchlist", parents=[common])
     social_watchlist_parser.add_argument("--config", default="configs/social_watchlist.yaml")

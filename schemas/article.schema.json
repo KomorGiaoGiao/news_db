@@ -13,7 +13,15 @@
     "fetched_at": {"type": "string"},
     "language": {"type": ["string", "null"]},
     "html_path": {"type": ["string", "null"]},
+    "clean_text_path": {"type": ["string", "null"]},
+    "content_format": {"enum": ["html", "markdown"]},
+    "content_type": {"type": ["string", "null"]},
+    "content_length": {"type": "integer"},
     "raw_text": {"type": "string"},
+    "paragraphs": {"type": "array", "items": {"type": "string"}},
+    "paragraph_count": {"type": "integer"},
+    "extractor": {"enum": ["trafilatura", "readability", "beautifulsoup", "markdown"]},
+    "quality_status": {"enum": ["accepted"]},
     "text_length": {"type": "integer"},
     "search_queries": {"type": "array", "items": {"type": "string"}},
     "fetch_status": {"enum": ["ok", "failed", "skipped"]},
@@ -21,4 +29,3 @@
   },
   "additionalProperties": true
 }
-

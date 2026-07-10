@@ -844,3 +844,357 @@ def test_fetch_articles_writes_failure_jsonl(monkeypatch, tmp_path):
     failure_records = list(read_jsonl(failures_out))
     assert failure_records[0]["url"] == "https://example.com/fail"
     assert "timeout" in failure_records[0]["error"]
+
+
+def test_fetch_articles_reuses_cached_source_patrol_content(tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "fetch.jsonl"
+    html_dir = tmp_path / "html"
+    seen_path = tmp_path / "source_patrol.seen.jsonl"
+    input_path.write_text(
+        '{"run_id":"run-fetch","query":"source_patrol:example.com","source":"source_patrol","url":"https://example.com/a","title":"A","created_at":"2026-07-02T00:00:00Z"}\n',
+        encoding="utf-8",
+    )
+    seen_path.write_text(
+        '{"url":"https://example.com/a","markdown":"# A\\n\\nFamily office article body from source patrol cache."}\n',
+        encoding="utf-8",
+    )
+
+    count, failures = fetch_articles(
+        "run-fetch",
+        str(input_path),
+        str(out),
+        str(html_dir),
+        timeout=5,
+        limit=None,
+        cached_content_path=str(seen_path),
+    )
+
+    records = list(read_jsonl(out))
+    cached_path = html_dir / records[0]["html_path"].split("/")[-1]
+    assert count == 1
+    assert failures == 0
+    assert records[0]["fetch_status"] == "ok"
+    assert records[0]["fetch_method"] == "cached_source_patrol"
+    assert records[0]["content_format"] == "markdown"
+    assert cached_path.read_text(encoding="utf-8").startswith("# A")
+
+
+def test_fetch_articles_rejects_pdf_and_oversized_responses(monkeypatch, tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "fetch.jsonl"
+    failures_out = tmp_path / "failures.jsonl"
+    html_dir = tmp_path / "html"
+    input_path.write_text(
+        '{"run_id":"run-fetch","url":"https://example.com/report.pdf","title":"PDF"}\n'
+        '{"run_id":"run-fetch","url":"https://example.com/article","title":"Large"}\n',
+        encoding="utf-8",
+    )
+    class Response:
+        def __init__(self, text, content_type):
+            self.status_code = 200
+            self.text = text
+            self.headers = {"content-type": content_type}
+
+    def fake_get(url, timeout, headers):
+        if url.endswith(".pdf"):
+            return Response("%PDF-1.6 binary", "application/pdf")
+        return Response("<html><body>" + ("x" * 200) + "</body></html>", "text/html")
+
+    monkeypatch.setattr("tools.fetch_article.requests.get", fake_get)
+
+    count, failures = fetch_articles(
+        "run-fetch",
+        str(input_path),
+        str(out),
+        str(html_dir),
+        timeout=5,
+        limit=None,
+        max_content_chars=100,
+        firecrawl_api_key=None,
+        failures_out=str(failures_out),
+    )
+
+    records = list(read_jsonl(out))
+    assert count == 2
+    assert failures == 2
+    assert {record["error"] for record in records} == {"non_html_url", "body_too_large"}
+    assert all(record["fetch_status"] == "failed" for record in records)
+
+
+def test_fetch_articles_rejects_homepage_cache(monkeypatch, tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "fetch.jsonl"
+    html_dir = tmp_path / "html"
+    seen_path = tmp_path / "source_patrol.seen.jsonl"
+    input_path.write_text('{"run_id":"run-fetch","url":"https://example.com/","title":"Home"}\n', encoding="utf-8")
+    seen_path.write_text(
+        '{"url":"https://example.com/","content":"<html><body>Long listing page</body></html>","content_format":"html","content_type":"text/html"}\n',
+        encoding="utf-8",
+    )
+    class Response:
+        status_code = 200
+        text = "<html><body>Long listing page</body></html>"
+        headers = {"content-type": "text/html"}
+
+    monkeypatch.setattr("tools.fetch_article.requests.get", lambda *args, **kwargs: Response())
+
+    count, failures = fetch_articles(
+        "run-fetch", str(input_path), str(out), str(html_dir), timeout=5, limit=None,
+        cached_content_path=str(seen_path), firecrawl_api_key=None,
+    )
+
+    assert count == 1
+    assert failures == 1
+    record = list(read_jsonl(out))[0]
+    assert record["error"] == "non_article_page"
+    assert record["page_type"] == "homepage"
+
+
+def test_fetch_articles_does_not_use_firecrawl_for_pdf(monkeypatch, tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "fetch.jsonl"
+    html_dir = tmp_path / "html"
+    input_path.write_text('{"run_id":"run-fetch","url":"https://example.com/report.pdf","title":"PDF"}\n', encoding="utf-8")
+
+    class Response:
+        status_code = 200
+        text = "%PDF-1.6 binary"
+        headers = {"content-type": "application/pdf"}
+
+    monkeypatch.setattr("tools.fetch_article.requests.get", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(
+        "tools.firecrawl.firecrawl_scrape",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Firecrawl must not scrape PDFs")),
+    )
+
+    _, failures = fetch_articles(
+        "run-fetch", str(input_path), str(out), str(html_dir), timeout=5, limit=None, firecrawl_api_key="test-key"
+    )
+
+    assert failures == 1
+    assert list(read_jsonl(out))[0]["error"] == "non_html_url"
+
+
+def test_fetch_articles_falls_back_to_firecrawl(monkeypatch, tmp_path):
+    input_path = tmp_path / "search.jsonl"
+    out = tmp_path / "fetch.jsonl"
+    html_dir = tmp_path / "html"
+    input_path.write_text(
+        '{"run_id":"run-fetch","query":"family office","source":"fixture","url":"https://example.com/a","title":"A","created_at":"2026-07-02T00:00:00Z"}\n',
+        encoding="utf-8",
+    )
+
+    class Response:
+        status_code = 403
+        text = ""
+        headers = {"content-type": "text/html"}
+
+    def fake_get(url, timeout, headers):
+        return Response()
+
+    def fake_firecrawl(url, api_key, timeout_ms=30000, only_main_content=True):
+        return {
+            "ok": True,
+            "http_status": 200,
+            "markdown": "# A\n\nFamily office article body from Firecrawl.",
+        }
+
+    monkeypatch.setattr("tools.fetch_article.requests.get", fake_get)
+    monkeypatch.setattr("tools.firecrawl.firecrawl_scrape", fake_firecrawl)
+
+    count, failures = fetch_articles(
+        "run-fetch",
+        str(input_path),
+        str(out),
+        str(html_dir),
+        timeout=5,
+        limit=None,
+        firecrawl_api_key="test-key",
+    )
+
+    records = list(read_jsonl(out))
+    assert count == 1
+    assert failures == 0
+    assert records[0]["fetch_status"] == "ok"
+    assert records[0]["fetch_method"] == "firecrawl"
+    assert records[0]["content_format"] == "markdown"
+
+
+def test_failed_source_patrol_attempt_includes_firecrawl_fields():
+    from tools.source_patrol import failed_attempt
+
+    attempt = failed_attempt(
+        "run",
+        "2026-07-08",
+        "July 8, 2026",
+        "example.com",
+        {"source_type": "media"},
+        ["https://example.com/"],
+        "source patrol deadline exceeded",
+    )
+
+    assert attempt["status"] == "failed"
+    assert attempt["firecrawl_used"] is False
+    assert attempt["firecrawl_fallback_count"] == 0
+
+
+def test_source_patrol_streams_attempts_as_each_parallel_source_finishes(monkeypatch, tmp_path):
+    from tools.source_patrol import run_source_patrol
+
+    config = tmp_path / "sources.yaml"
+    out = tmp_path / "patrol.jsonl"
+    seen = tmp_path / "seen.jsonl"
+    attempts = tmp_path / "attempts.jsonl"
+    snapshots: list[int] = []
+    config.write_text(
+        """
+source_weights:
+  a.example:
+    source_type: media
+  b.example:
+    source_type: media
+""",
+        encoding="utf-8",
+    )
+
+    def fake_patrol(run_id, date, date_text, domain, source_config, *args, **kwargs):
+        if attempts.exists():
+            snapshots.append(sum(1 for _ in attempts.open(encoding="utf-8")))
+        return (
+            [{"run_id": run_id, "query": f"source_patrol:{domain}", "url": f"https://{domain}/a", "title": domain}],
+            [{"run_id": run_id, "domain": domain, "url": f"https://{domain}/a", "title": domain}],
+            {
+                "run_id": run_id,
+                "domain": domain,
+                "attempted": True,
+                "status": "success_relevant",
+                "items_seen": 1,
+                "pages_read": 1,
+                "followed_links": 0,
+                "adopted_count": 1,
+                "excluded_count": 0,
+                "failure_reason": "",
+            },
+        )
+
+    monkeypatch.setattr("tools.source_patrol.patrol_source", fake_patrol)
+
+    stats = run_source_patrol(
+        "stream-test",
+        "2026-07-10",
+        "July 10, 2026",
+        str(out),
+        str(attempts),
+        str(seen),
+        str(config),
+        workers=2,
+    )
+
+    assert stats["sources"] == 2
+    assert sum(1 for _ in attempts.open(encoding="utf-8")) == 2
+    assert sum(1 for _ in seen.open(encoding="utf-8")) == 2
+    assert sum(1 for _ in out.open(encoding="utf-8")) == 2
+    assert snapshots and min(snapshots) < 2
+
+
+def test_extract_links_skips_invalid_href_without_crashing():
+    from tools.source_patrol import extract_links
+
+    links = extract_links(
+        "https://example.com/",
+        '<a href="http://[bad">Bad</a><a href="/news/2026/07/10/family-office">Good family office link</a>',
+        10,
+    )
+
+    assert [link["url"] for link in links] == ["https://example.com/news/2026/07/10/family-office"]
+
+
+def test_source_patrol_records_worker_exception_as_failed_attempt(monkeypatch, tmp_path):
+    from tools.source_patrol import run_source_patrol
+
+    config = tmp_path / "sources.yaml"
+    out = tmp_path / "patrol.jsonl"
+    seen = tmp_path / "seen.jsonl"
+    attempts = tmp_path / "attempts.jsonl"
+    config.write_text(
+        """
+source_weights:
+  broken.example:
+    source_type: media
+""",
+        encoding="utf-8",
+    )
+
+    def broken_patrol(*args, **kwargs):
+        raise ValueError("Invalid IPv6 URL")
+
+    monkeypatch.setattr("tools.source_patrol.patrol_source", broken_patrol)
+
+    stats = run_source_patrol(
+        "worker-exception-test",
+        "2026-07-10",
+        "July 10, 2026",
+        str(out),
+        str(attempts),
+        str(seen),
+        str(config),
+        workers=2,
+    )
+
+    rows = list(read_jsonl(attempts))
+    assert stats["sources"] == 1
+    assert rows[0]["domain"] == "broken.example"
+    assert rows[0]["status"] == "failed"
+    assert "Invalid IPv6 URL" in rows[0]["failure_reason"]
+
+
+def test_source_patrol_caches_requests_page_content_in_seen_records(monkeypatch, tmp_path):
+    from tools.source_patrol import run_source_patrol
+
+    config = tmp_path / "sources.yaml"
+    out = tmp_path / "patrol.jsonl"
+    seen = tmp_path / "seen.jsonl"
+    attempts = tmp_path / "attempts.jsonl"
+    config.write_text(
+        """
+source_weights:
+  example.com:
+    source_type: media
+    entrypoints:
+      - https://example.com/
+    keywords:
+      - family office
+""",
+        encoding="utf-8",
+    )
+
+    html = """
+<html><body>
+  <a href="https://example.com/2026/07/10/family-office-news">Family office news July 10 2026</a>
+</body></html>
+"""
+
+    class Response:
+        status_code = 200
+        text = html
+        headers = {"content-type": "text/html"}
+
+    monkeypatch.setattr("tools.source_patrol.requests.get", lambda *args, **kwargs: Response())
+
+    run_source_patrol(
+        "cache-test",
+        "2026-07-10",
+        "July 10, 2026",
+        str(out),
+        str(attempts),
+        str(seen),
+        str(config),
+        workers=1,
+        max_follow_links_per_source=0,
+        no_firecrawl=True,
+    )
+
+    rows = list(read_jsonl(seen))
+    assert rows[0]["markdown"].strip().startswith("<html>")
+    assert rows[0]["content_format"] == "html"

@@ -579,6 +579,880 @@ source_weights:
     source_type: india_startup_media
     base_evidence_level: C
     reliability_score: 0.7
+  # ── 新增源（Firecrawl 验证 2026-07-09）──
+  asia.nikkei.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  channelnewsasia.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.8
+  ifcreview.com:
+    source_type: offshore_financial_centre_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  preqin.com:
+    source_type: alternatives_data_provider
+    base_evidence_level: C
+    reliability_score: 0.76
+  pitchbook.com:
+    source_type: alternatives_data_provider
+    base_evidence_level: C
+    reliability_score: 0.76
+  jtcgroup.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.7
+  rsm.global:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  bdo.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  kpmg.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.74
+  candid.org:
+    source_type: philanthropy_foundation_data
+    base_evidence_level: B
+    reliability_score: 0.74
+  thenew.money:
+    source_type: family_office_investment_media
+    base_evidence_level: C
+    reliability_score: 0.7
+  # ── 新增源 batch 2（Firecrawl 验证 2026-07-09）──
+  arabianbusiness.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  gulfnews.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  thenationalnews.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  economictimes.indiatimes.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  moneycontrol.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  wealthx.com:
+    source_type: uhnw_data_provider
+    base_evidence_level: C
+    reliability_score: 0.72
+  familywealthalliance.com:
+    source_type: family_wealth_community
+    base_evidence_level: C
+    reliability_score: 0.68
+  fipractitioner.org:
+    source_type: family_business_vertical_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  ssir.org:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  alliancemagazine.org:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  coindesk.com:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  theblock.co:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  artoncapital.com:
+    source_type: citizenship_by_investment
+    base_evidence_level: C
+    reliability_score: 0.66
+  alphafmc.com:
+    source_type: wealth_management_consulting
+    base_evidence_level: C
+    reliability_score: 0.68
+  ilpa.org:
+    source_type: institutional_lp_association
+    base_evidence_level: B
+    reliability_score: 0.72
+  caia.org:
+    source_type: alternatives_education
+    base_evidence_level: C
+    reliability_score: 0.68
+  eprivateclient.com:
+    source_type: private_wealth_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  wealthmanager.co.uk:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  fundselectorasia.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.76
+  ipe.com:
+    source_type: institutional_investor_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  asiaasset.com:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  theasset.com:
+    source_type: institutional_investor_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  stonehagefleming.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.68
+  highvern.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.64
+  praxisifm.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.64
+  efginternational.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.64
+  sarasin.co.uk:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.66
+  rathbones.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.66
+  dfsa.ae:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.88
+  cimoney.com.ky:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.82
+  bvifsc.vg:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.82
+  jerseyfsc.org:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.82
+  gfsc.gg:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.82
+  bloomberglinea.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  valor.globo.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  nst.com.my:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  business.inquirer.net:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  rappler.com:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  realassets.ipe.com:
+    source_type: real_assets_investment_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  perenews.com:
+    source_type: real_assets_investment_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  responsible-investor.com:
+    source_type: esg_impact_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  bis.org:
+    source_type: official_multilateral
+    base_evidence_level: A
+    reliability_score: 0.96
+  iosco.org:
+    source_type: official_multilateral
+    base_evidence_level: A
+    reliability_score: 0.94
+  fatf-gafi.org:
+    source_type: official_multilateral
+    base_evidence_level: A
+    reliability_score: 0.94
+  familyoffice.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.68
+  tiger21.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.66
+  hurun.net:
+    source_type: uhnw_data_provider
+    base_evidence_level: C
+    reliability_score: 0.72
+  wealthx.com:
+    source_type: uhnw_data_provider
+    base_evidence_level: C
+    reliability_score: 0.72
+  altrata.com:
+    source_type: uhnw_data_provider
+    base_evidence_level: C
+    reliability_score: 0.70
+  xponance.com:
+    source_type: wealth_management_institutional
+    base_evidence_level: C
+    reliability_score: 0.62
+  khaleejtimes.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  meed.com:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  cronista.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  businesslive.co.za:
+    source_type: africa_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  theeastafrican.co.ke:
+    source_type: africa_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  nairametrics.com:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  insurancebusinessmag.com:
+    source_type: insurance_industry_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  reinsurancene.ws:
+    source_type: insurance_industry_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  news.artnet.com:
+    source_type: art_collectibles_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  finextra.com:
+    source_type: fintech_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  thebanker.com:
+    source_type: banking_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  financialit.net:
+    source_type: fintech_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  ipi.com:
+    source_type: family_office_network
+    base_evidence_level: C
+    reliability_score: 0.68
+  familywealthalliance.com:
+    source_type: family_wealth_community
+    base_evidence_level: C
+    reliability_score: 0.70
+  wealthprofessional.ca:
+    source_type: wealth_management_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  bne.eu:
+    source_type: emerging_europe_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  di.se:
+    source_type: nordic_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  dn.no:
+    source_type: nordic_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  helsinkitimes.fi:
+    source_type: nordic_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  nzz.ch:
+    source_type: dach_business_media
+    base_evidence_level: B
+    reliability_score: 0.80
+  manager-magazin.de:
+    source_type: dach_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  bilanz.ch:
+    source_type: dach_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  bafin.de:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.96
+  amf-france.org:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.94
+  fma.gv.at:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.90
+  realestateasia.com:
+    source_type: real_assets_investment_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  impact-investor.com:
+    source_type: esg_impact_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  thegiin.org:
+    source_type: esg_impact_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  ffipractitioner.org:
+    source_type: family_business_vertical_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  koreajoongangdaily.joins.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  taipeitimes.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  bangkokpost.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  jornaldenegocios.pt:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  ekathimerini.com:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  africa.businessinsider.com:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  techcabal.com:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  constructionweekonline.com:
+    source_type: middle_east_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  mexicobusiness.news:
+    source_type: latin_america_business_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  braziljournal.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  dlnews.com:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  knowledge.wharton.upenn.edu:
+    source_type: institutional_research_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  hbr.org:
+    source_type: institutional_research_media
+    base_evidence_level: B
+    reliability_score: 0.82
+  spglobal.com:
+    source_type: financial_data_provider
+    base_evidence_level: B
+    reliability_score: 0.86
+  robbreport.com:
+    source_type: luxury_lifestyle_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  luxurysociety.com:
+    source_type: luxury_lifestyle_media
+    base_evidence_level: C
+    reliability_score: 0.64
+  business-standard.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  phnompenhpost.com:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  dailysabah.com:
+    source_type: turkey_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  trend.az:
+    source_type: caucasus_business_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  astanatimes.com:
+    source_type: central_asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  rnz.co.nz:
+    source_type: oceania_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  irishtimes.com:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  dutchnews.nl:
+    source_type: european_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  luxtimes.lu:
+    source_type: european_business_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  centralbank.ie:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.94
+  tridenttrust.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
+  equiomgroup.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
+  sovereigngroup.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
+  amicorp.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.64
+  commonwealth-trust.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.64
+  wealthmanagement.bnpparibas:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.72
+  lgt.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.72
+  edmond-de-rothschild.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.70
+  ubp.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  vontobel.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  jsafrasarasin.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  oliverwyman.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  kearney.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.72
+  unpri.org:
+    source_type: esg_impact_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  globalreporting.org:
+    source_type: esg_impact_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  sasb.org:
+    source_type: esg_impact_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  insuranceinsider.com:
+    source_type: insurance_industry_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  intelligentinsurer.com:
+    source_type: insurance_industry_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  asiainsurancereview.com:
+    source_type: insurance_industry_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  meinsurancereview.com:
+    source_type: insurance_industry_media
+    base_evidence_level: B
+    reliability_score: 0.70
+  decrypt.co:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  cointelegraph.com:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.72
+  cryptoslate.com:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  tokenpost.kr:
+    source_type: digital_assets_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  propertywire.com:
+    source_type: real_assets_investment_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  globalpropertyguide.com:
+    source_type: real_assets_investment_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  alliancemagazine.org:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  ssir.org:
+    source_type: philanthropy_foundation_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  knightfrank.com:
+    source_type: uhnw_data_provider
+    base_evidence_level: C
+    reliability_score: 0.72
+  cnbcafrica.com:
+    source_type: africa_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  thisdaylive.com:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  emol.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  portafolio.co:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  elfinanciero.com.mx:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  gestion.pe:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.70
+  romania-insider.com:
+    source_type: eastern_europe_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  seenews.com:
+    source_type: eastern_europe_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  intellinews.com:
+    source_type: eastern_europe_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  alarabiya.net:
+    source_type: middle_east_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  kedglobal.com:
+    source_type: korea_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  fntimes.com:
+    source_type: korea_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  businesskorea.co.kr:
+    source_type: korea_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  ndtv.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  moneycontrol.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  financialexpress.com:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  businesstoday.in:
+    source_type: india_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  mainichi.jp:
+    source_type: japan_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  jakartaglobe.id:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  caymanfinancialreview.com:
+    source_type: offshore_financial_centre_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  islandsbusiness.com:
+    source_type: offshore_financial_centre_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  bvifinance.vg:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.86
+  guernseyfinance.com:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.86
+  jerseyfinance.je:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.86
+  rsm.global:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.70
+  bdo.global:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.70
+  grantthornton.global:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.70
+  mazars.com:
+    source_type: professional_services_research
+    base_evidence_level: C
+    reliability_score: 0.70
+  fleming.events:
+    source_type: conference_agenda_signal
+    base_evidence_level: C
+    reliability_score: 0.62
+  bma.bm:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.90
+  labuanfsa.gov.my:
+    source_type: official_regulatory
+    base_evidence_level: A
+    reliability_score: 0.90
+  qfc.qa:
+    source_type: official_financial_centre
+    base_evidence_level: A
+    reliability_score: 0.88
+  thestar.com.my:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  vietnamnews.vn:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  philstar.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  japantoday.com:
+    source_type: japan_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  businesstech.co.za:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  guardian.ng:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  capitalfm.co.ke:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  lanacion.com.ar:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  oglobo.globo.com:
+    source_type: latin_america_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  lesechos.fr:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.80
+  corriere.it:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.76
+  expansion.com:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  tijd.be:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  ceo-middleeast.com:
+    source_type: middle_east_business_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  financemiddleeast.com:
+    source_type: middle_east_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  coingecko.com:
+    source_type: digital_assets_data
+    base_evidence_level: C
+    reliability_score: 0.70
+  defillama.com:
+    source_type: digital_assets_data
+    base_evidence_level: C
+    reliability_score: 0.68
+  abnamroprivatebanking.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.68
+  privatebanking.hsbc.com:
+    source_type: private_wealth_institutional
+    base_evidence_level: C
+    reliability_score: 0.70
+  african.business:
+    source_type: africa_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  mg.co.za:
+    source_type: africa_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  wamda.com:
+    source_type: middle_east_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  menafn.com:
+    source_type: middle_east_business_media
+    base_evidence_level: C
+    reliability_score: 0.70
+  themalaysianreserve.com:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  khmertimeskh.com:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.64
+  praguemorning.cz:
+    source_type: eastern_europe_business_media
+    base_evidence_level: C
+    reliability_score: 0.64
+  baltictimes.com:
+    source_type: eastern_europe_business_media
+    base_evidence_level: C
+    reliability_score: 0.66
+  serbianmonitor.com:
+    source_type: eastern_europe_business_media
+    base_evidence_level: C
+    reliability_score: 0.64
+  ilsole24ore.com:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  elpais.com:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.78
+  expresso.pt:
+    source_type: european_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  svd.se:
+    source_type: nordic_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  berlingske.dk:
+    source_type: nordic_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  aftenposten.no:
+    source_type: nordic_business_media
+    base_evidence_level: B
+    reliability_score: 0.72
+  asiatimes.com:
+    source_type: asia_business_media
+    base_evidence_level: B
+    reliability_score: 0.74
+  rfa.org:
+    source_type: asia_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  africanews.com:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  thecitizen.co.tz:
+    source_type: africa_business_media
+    base_evidence_level: C
+    reliability_score: 0.64
+  suntera.com:
+    source_type: trust_fiduciary_services
+    base_evidence_level: C
+    reliability_score: 0.66
+  environmentalfinance.com:
+    source_type: esg_impact_media
+    base_evidence_level: C
+    reliability_score: 0.68
+  insuranceasia.com:
+    source_type: insurance_industry_media
+    base_evidence_level: C
+    reliability_score: 0.66
 default:
   source_type: unknown
   base_evidence_level: D

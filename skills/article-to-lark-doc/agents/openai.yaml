@@ -1,0 +1,4 @@
+interface:
+  display_name: "Article to Lark Doc"
+  short_description: "Create a bilingual Feishu news article document."
+  default_prompt: "Use $article-to-lark-doc to turn this article into a bilingual Feishu news document."

@@ -1,4 +1,19 @@
 tools:
+  - name: open-search
+    command: python -m tools.foi open-search
+    purpose: 生成 Codex 内置搜索要执行的 query 账本，或在显式 --provider firecrawl 时用 Firecrawl Search 执行 query->URL；默认不调用 Firecrawl。
+    inputs: [date, date_text, discovery_queries.yaml, optional_FIRECRAWL_API_KEY]
+    outputs: [data/run_logs/*.agent_open_search_results.jsonl, data/run_logs/*.agent_open_search_results.jsonl.failures.jsonl]
+    scope: research_daily
+    guardrails:
+      - 默认 provider=codex 只生成 pending_manual_search query rows；主 agent 必须用 Codex 内置搜索工具搜 URL 后，把这些 rows 替换/补充为 adopted/rejected URL 记录。
+      - 只有显式传 --provider firecrawl 时才允许调用 Firecrawl Search；这是付费兜底，不是默认开放搜索路径。
+      - 对 adopted URL 的读取必须走 requests-first + Firecrawl scrape fallback；只有读取成功的记录才能写 opened_url，读取失败必须保留 fetch_status/read_error。
+      - open-search 的 URL 读取只用于开放搜索覆盖和早期审计；正式写作正文缓存仍走 fetch-articles/extract-articles 的 requests-first + Firecrawl scrape fallback。
+      - discovery_queries.yaml 是 seed；正式日报仍需基于结果继续扩展 query、二跳追证，并通过 record-open-search-results、check-open-search-coverage、candidate-map 和 check-discovery-depth。
+      - 每条 adopted 记录必须有 query/query_set/result_count/url/title/snippet/fetch_status/tool_source/boundary；无结果 query 必须写 rejected 或 failed，不能静默跳过。
+      - 如果 Firecrawl Search 失败，应记录 failures 并改用可用的 query->URL 搜索能力；不得退回只跑 RSS/source-sweep。
+
   - name: discovery-attempts
     command: python -m tools.foi discovery-attempts
     purpose: 把 discovery_queries.yaml 的 few-shot seed/覆盖桶展开为结构化 attempts，供 agent/live search 填写 result_count/adopted/excluded/status，防止只在 run_log 写 marker 冒充广度搜索。
@@ -42,18 +57,18 @@ tools:
       - 可设置 deadline；到点未完成的源也必须写 failed attempt，不能静默缺行。
       - 抽取到的链接只是候选入口；进入日报前仍需日期校验、相关性判断和二跳追证。
       - CLI 默认要求同 run_id 的 data/run_logs/<run_id>.discovery_depth.json 已 PASS；只有 isolated tool test 才可显式 --allow-before-discovery。
+      - 默认读取 configs/source_fetch_routes.yaml：已验证可读源直走 requests；经 requests-only 基线验证为 403/429、SSL/TLS、超时或 JS 空壳的源直走 Firecrawl 主入口一次；401/付费墙仍走 requests，避免默认消耗 Firecrawl。
+      - 路由表是可复测缓存，不是永久真理。每次运行必须记录 fetch_route/requests_attempted/firecrawl_used；新的 requests 失败必须留在 attempts，供周期性 requests-only 重测更新路由表。
 
-  - name: search-news
-    command: python -m tools.search_news
-    purpose: 按 query set 搜索公开新闻，生成 raw search_results JSONL；这是发现工具，不是来源边界。
-    inputs: [query_set, date]
-    outputs: [data/raw/search_results/*.jsonl]
+  - name: build-source-fetch-routes
+    command: python -m tools.foi build-source-fetch-routes
+    purpose: 从一次全量 requests-only source-patrol attempts 生成持久的 requests/Firecrawl 源级路由表，供后续日报热启动使用。
+    inputs: [data/run_logs/*.source_patrol.attempts.jsonl]
+    outputs: [configs/source_fetch_routes.yaml]
     scope: research_daily
     guardrails:
-      - 默认只使用 RSS/source sweep/manual web search；开放 web 由 agent 执行并落 JSONL。
-      - 如果搜索源失败，不得阻断整份日报；改用 RSS、manual web search 或垂直源定向搜索。
-      - 每个 query 的结果数、失败原因和采用/剔除摘要必须写入 data/run_logs/<run_id>.run_log.md。
-      - LinkedIn、会议 agenda、基金会公告和新闻稿分发源发现的内容，必须继续追官方、公司、法院/监管或可信媒体来源。
+      - 403/429、SSL/TLS、超时和 JS 空壳源标为 firecrawl；401/付费墙保持 requests，默认不消耗 Firecrawl。
+      - Firecrawl 路由只先读取每源主入口；只有成功后才从页面链接扩展跟进，不得把 5 个默认入口直接扩成 5 次 API 调用。
 
   - name: resolve-attempts
     command: python -m tools.foi resolve-attempts

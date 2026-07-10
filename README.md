@@ -11,7 +11,7 @@
 系统的每日使用方式是：
 
 1. 先读取 `skills/global-family-office-news-brief.md`。
-2. 先用 `foi discovery-attempts` 生成开放发现 attempts，第一轮必须执行 `freeform_open_sprint`，再按分类用 Codex live search / 开放 web 填写结果和收集候选，用 `foi resolve-discovery-attempts` 回填核心 query 覆盖和 optional backlog，把 raw open search results 落成 `candidate-map` 并通过 `check-discovery-depth`，再用 source-patrol 真实读取配置源入口页/latest/news/insights/events 等页面，用 source-sweep 做日期 query 兼容兜底，并检查 X/Twitter watchlist 线索。
+2. 先用 `foi discovery-attempts` 生成开放发现 attempts，第一轮必须执行 `freeform_open_sprint`，再用 `foi open-search` 生成 Codex 内置搜索要执行的 query 账本，由主 agent 用 Codex live search / browser search 等 query->URL 搜索能力填写结果和收集候选；Firecrawl Search 只有显式 `--provider firecrawl` 时作为付费兜底。RSS 只能补充，不能单独完成 Stage 1。用 `foi resolve-discovery-attempts` 回填核心 query 覆盖和 optional backlog，把 raw open search results 落成 `candidate-map` 并通过 `check-discovery-depth`，再用 source-patrol 真实读取配置源入口页/latest/news/insights/events 等页面，用 source-sweep 做日期 query 兼容兜底，并检查 X/Twitter watchlist 线索。
 3. 把采用结果落成 raw JSONL，并记录 query、结果数、采用/剔除理由。
 4. 运行 candidates、日期校验、editorial gate、`check-brief-quality`，PASS 后再跑 items、DB 写入和中文报告工具。
 5. 交付前按 `skills/research-brief-review.md` 自审。
@@ -33,6 +33,13 @@ PYTHONPATH=. .venv/bin/python -m tools.foi discovery-attempts \
   --date-text "July 2, 2026" \
   --date-text-alt "2 July 2026" \
   --out data/run_logs/2026-07-02.discovery.attempts.jsonl \
+  --json
+PYTHONPATH=. .venv/bin/python -m tools.foi open-search \
+  --run-id "$RUN_ID" \
+  --date 2026-07-02 \
+  --date-text "July 2, 2026" \
+  --date-text-alt "2 July 2026" \
+  --out data/run_logs/2026-07-02.agent_open_search_results.jsonl \
   --json
 PYTHONPATH=. .venv/bin/python -m tools.foi record-open-search-results \
   --run-id "$RUN_ID" \
@@ -66,7 +73,6 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-patrol \
   --seen-out data/run_logs/2026-07-02.source_patrol.seen.jsonl \
   --attempts-out data/run_logs/2026-07-02.source_patrol.attempts.jsonl \
   --workers 8 \
-  --deadline-seconds 300 \
   --json
 PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
   --run-id "$RUN_ID" \
@@ -77,7 +83,7 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-sweep \
   --json
 ```
 
-如果使用 manual web search fallback，必须先把 adopted/rejected URL 写入 `data/run_logs/${RUN_ID}.agent_open_search_results.jsonl`，再用 `foi record-open-search-results` 生成 `data/raw/search_results/${RUN_ID}.open_search_results.jsonl` 和 `data/run_logs/${RUN_ID}.discovery.resolutions.jsonl`，并用 `foi check-open-search-coverage` 确认开放搜索广度；REVISE 时继续补搜，不得进入 candidate-map 或配置源巡检。通过后用 `foi resolve-discovery-attempts` 生成 resolved discovery attempts；开放搜索 raw results 必须先走 `candidate-map -> check-discovery-depth`，REVISE 时继续补搜和二跳，不得进入配置源巡检；把每个配置源真实巡检状态写入 `data/run_logs/*.source_patrol.attempts.jsonl`，把读到的链接明细写入 `data/run_logs/*.source_patrol.seen.jsonl`，把 source-sweep 兼容 query 状态写入 `data/run_logs/*.source_sweep.attempts.jsonl`，并把人工确认结果落成 `data/raw/search_results/*.jsonl` 后再走 `research-candidates -> validate-dates -> editorial-gate -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief`。
+如果使用 manual web search fallback，必须先把 adopted/rejected URL 写入 `data/run_logs/${RUN_ID}.agent_open_search_results.jsonl`，再用 `foi record-open-search-results` 生成 `data/raw/search_results/${RUN_ID}.open_search_results.jsonl` 和 `data/run_logs/${RUN_ID}.discovery.resolutions.jsonl`，并用 `foi check-open-search-coverage` 确认开放搜索广度；REVISE 时继续补搜，不得进入 candidate-map 或配置源巡检。通过后用 `foi resolve-discovery-attempts` 生成 resolved discovery attempts；开放搜索 raw results 必须先走 `candidate-map -> check-discovery-depth`，REVISE 时继续补搜和二跳，不得进入配置源巡检；把每个配置源真实巡检状态写入 `data/run_logs/*.source_patrol.attempts.jsonl`，把读到的链接明细写入 `data/run_logs/*.source_patrol.seen.jsonl`，全量 source-patrol 不要用短 deadline 截断，必要时分批跑后合并；把 source-sweep 兼容 query 状态写入 `data/run_logs/*.source_sweep.attempts.jsonl`，并把人工确认结果落成 `data/raw/search_results/*.jsonl` 后再走 `research-candidates -> validate-dates -> editorial-gate -> fetch-articles/extract-articles -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief`。
 
 查看当前 X/Twitter watchlist：
 

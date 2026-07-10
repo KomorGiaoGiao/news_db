@@ -280,6 +280,7 @@ def test_foi_source_sweep_requires_discovery_depth_by_default(tmp_path):
 def test_foi_source_sweep_rejects_forged_shallow_discovery_depth(tmp_path):
     run_id = "forged-depth-cli"
     depth = Path("data/run_logs") / f"{run_id}.discovery_depth.json"
+    depth.parent.mkdir(parents=True, exist_ok=True)
     depth.write_text('{"decision":"PASS","candidates":1}\n', encoding="utf-8")
     try:
         completed = _run_foi(
@@ -307,3 +308,29 @@ def test_foi_source_patrol_help_hides_isolated_test_bypass():
 
     assert completed.returncode == 0
     assert "--allow-before-discovery" not in completed.stdout
+
+
+def test_foi_fetch_and_extract_article_help():
+    fetch_help = _run_foi("fetch-articles", "--help")
+    extract_help = _run_foi("extract-articles", "--help")
+
+    assert fetch_help.returncode == 0
+    assert "--cached-content" in fetch_help.stdout
+    assert "--firecrawl-api-key" in fetch_help.stdout
+    assert extract_help.returncode == 0
+    assert "--min-text-length" in extract_help.stdout
+
+
+def test_foi_build_source_fetch_routes_cli(tmp_path):
+    attempts = tmp_path / "attempts.jsonl"
+    out = tmp_path / "routes.yaml"
+    attempts.write_text(
+        '{"domain":"blocked.example","status":"failed","failure_reason":"HTTP 403","pages_read":0}\n',
+        encoding="utf-8",
+    )
+
+    completed = _run_foi("build-source-fetch-routes", "--attempts", str(attempts), "--out", str(out), "--json")
+
+    assert completed.returncode == 0
+    assert json.loads(completed.stdout)["mode_counts"] == {"firecrawl": 1}
+    assert out.exists()

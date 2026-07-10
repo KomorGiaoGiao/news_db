@@ -8,6 +8,10 @@
 
 开放搜索必须落盘。代理搜到的结果先写入 `data/run_logs/<run_id>.agent_open_search_results.jsonl`，再运行 `foi record-open-search-results` 生成 `data/raw/search_results/<run_id>.open_search_results.jsonl` 和 `data/run_logs/<run_id>.discovery.resolutions.jsonl`。没有这两个文件，视为还没完成开放搜索。
 
+开放搜索必须使用能从 query 发现 URL 的能力。当前 repo-native 首选是 `foi open-search` 生成 query 账本，然后由主 agent 使用 Codex 内置搜索工具把 query 搜成 URL 并补写 adopted/rejected 记录；也可以使用 browser search、Google News RSS 或搜索 API。RSS 只能作为补充来源，不能单独构成 Stage 1；`requests` 只能读取已知 URL/入口页，不能替代开放搜索。Firecrawl Search 只有在显式 `foi open-search --provider firecrawl` 时作为付费兜底，不得默认使用。
+
+不要只写“下一步会搜索”或只查看 CLI help。只要任务允许写 run artifacts，Stage 1 至少要真实执行核心 query、写入 `agent_open_search_results.jsonl`，再跑 `record-open-search-results` 和 `check-open-search-coverage`。没有内置 live search 时，先运行 `foi open-search` 生成 pending query 账本，然后交给具备 Codex 搜索能力的主代理；如果没有任何 query->URL 搜索工具或不允许写文件，只能汇报 `blocked/incomplete`，不能说开放搜索已完成，不能进入 candidate-map/source-patrol/source-sweep。
+
 落盘后必须跑 `foi check-open-search-coverage`。如果 records、adopted、query sets、配置外域名、opened URL、rejected-with-reason、hard_news 或 research_observation 任一不足，继续开放搜索；不得进入 candidate-map 或配置源巡检。
 
 ## 候选地图硬门
@@ -40,7 +44,7 @@ notes:
 - 每个 query 记录 result_count、采用/剔除理由。
 - 每个 adopted/rejected URL 先进入 `agent_open_search_results.jsonl`；只写自然语言总结不算候选发现完成。
 - 不要让 Family Wealth Report、WealthBriefing 等垂直源霸榜；候选池必须保留配置外来源、官方源、一级媒体、区域本地源和专业服务机构来源。
-- 不得只用 `site:` query；不得只搜配置源；不得只搜 `family office`。
+- 不得只用 `site:` query；不得只搜配置源；不得只搜 `family office`；不得只跑 RSS 或 source-sweep。
 - 必须使用 `configs/discovery_queries.yaml` 里的 query set 作为 seed，不能只跑本文件的示例 query。至少展开 `hard_news_core`、`research_observation_core`、`freeform_open_sprint`、`private_wealth_macro_en`、`estate_tax_planning_en`、`regional_market_structure_en`、`institutional_research_en`、`private_banking_people_moves_en`、`family_office_events_en`。
 
 ## A/B 核心搜索层

@@ -16,17 +16,18 @@
 
 - 是否存在 `data/run_logs/<run_id>.run_log.md` 或等价记录？
 - `run_log` 是否列出 query、结果数、失败源、采用/剔除理由？
-- 是否存在 `data/run_logs/<run_id>.discovery.attempts.jsonl`，且 required query sets 都已 attempted、无 pending_live_search？
+- 是否存在 `data/run_logs/<run_id>.discovery.attempts.jsonl` 和 resolved discovery attempts，且 required query sets 已执行覆盖；非核心长尾 pending 必须转成 `backlog_optional` 并写明原因，不得把未搜索 query 写成成功。
 - raw search、candidates、validated candidates、items、report、DB 数量是否能对上？
 - 是否存在 gated candidates，且 report、items、DB 都使用 gated candidates？
 - 是否存在 `data/run_logs/<run_id>.quality_check.json`，且 `decision=PASS`？
 - 是否存在 `data/run_logs/<run_id>.source_patrol.attempts.jsonl`，且每个配置源都有 attempted/status/pages_read/followed_links/items_seen/adopted_count/excluded_count/failure_reason？
 - 是否存在 `data/run_logs/<run_id>.source_patrol.seen.jsonl`，能看到每个入口页和二级跟进页实际读到的 title/url/depth/parent_url/matched/candidate_link/match_reason？
 - `foi check-brief-quality` 是否传入了 `--source-patrol-attempts`？
+- source-patrol 是否没有被短 deadline 截断？若 attempts 中大量 `source patrol deadline exceeded`，是否已分批或无短 deadline 重跑，而不是把 deadline 当作真实源失败？
 - 如果主文少于 4 条，是否已经补跑低产出 booster，并在 run_log 记录 query、结果数、采用/剔除理由？
 - 每条主文是否有 `follow_up_queries` / `second_hop_queries` 和 `corroboration_status`？
 - `date_eligible_for_daily_main` 和最终 `eligible_for_daily_main` 是否分开？
-- 如果用了 manual web search，是否把人工结果落成 JSONL，而不是只写进最终报告？
+- 如果用了 manual web search、Codex live search、Firecrawl Search 或 RSS，是否把 adopted/rejected 结果落成 JSONL，而不是只写进最终报告？RSS 是否只是补充而非唯一开放搜索来源？
 
 ### 1. 日期准确性
 

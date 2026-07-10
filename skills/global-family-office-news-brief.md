@@ -53,7 +53,7 @@
 正确顺序：
 
 ```text
-discovery-attempts 结构化开放发现 -> freeform_open_sprint 自然语言宽搜 -> LLM/live search 填核心结果 -> resolve-discovery-attempts 结案核心覆盖/标记 backlog -> candidate-map 候选地图 -> check-discovery-depth 研究深度门 -> 二跳追证 -> source-patrol 逐源巡检 -> source-sweep 日期 query 兼容兜底 -> 日期/编辑门 -> 质量检查 -> 中文日报/items/DB
+discovery-attempts 结构化开放发现 -> freeform_open_sprint 自然语言宽搜 -> open-search/LLM live search 从 query 发现 URL -> record-open-search-results -> check-open-search-coverage -> resolve-discovery-attempts 结案核心覆盖/标记 backlog -> candidate-map 候选地图 -> check-discovery-depth 研究深度门 -> 二跳追证 -> source-patrol 逐源巡检 -> source-sweep 日期 query 兼容兜底 -> 日期/编辑门 -> 质量检查 -> 中文日报/items/DB
 ```
 
 错误顺序：
@@ -185,6 +185,24 @@ PYTHONPATH=. .venv/bin/python -m tools.foi discovery-attempts \
 
 然后执行 live/open web search。`pending_live_search` 只是 discovery-attempts 的初始状态；required query sets 的核心 query 必须真实执行，并先把采用/剔除结果写成 `data/run_logs/YYYY-MM-DD.global_fo_daily.agent_open_search_results.jsonl`，再用 `foi record-open-search-results` 同时落成 raw results 和 discovery resolutions。正式日报不得只在上下文或 run_log 里说“搜过”。
 
+repo-native 路径先用 `foi open-search` 生成 Codex 内置搜索要执行的 query 账本。默认 `provider=codex` 不调用 Firecrawl、不烧 Firecrawl credit；主 agent 必须用 Codex 自带搜索工具把 query 搜成 URL，再把 rows 补成 adopted/rejected URL 记录。只有显式传 `--provider firecrawl` 时才用 Firecrawl Search 做付费兜底。
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi open-search \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --date YYYY-MM-DD \
+  --date-text "June 16, 2026" \
+  --date-text-alt "16 June 2026" \
+  --out data/run_logs/YYYY-MM-DD.global_fo_daily.agent_open_search_results.jsonl \
+  --json
+```
+
+开放搜索要使用能从 query 发现 URL 的搜索能力，例如 `foi open-search`、Codex live search、Firecrawl Search、Google News RSS、Bing/Brave/Serp API 或人工浏览器搜索。`requests` 只能读取已知 URL/入口页，不能单独完成开放搜索；不要把 requests 配置源读取说成开放搜索。Firecrawl Search 可以用于批量 query 发现，但仍必须逐条保留 `query/result_count/adopt|reject/url/title/snippet/fetch_status/opened_url/notes`，不能用一段 research summary 代替 JSONL 账本。
+
+Firecrawl Search 是付费兜底：除非用户明确允许或当前环境没有任何 Codex/browser/search API 可用，否则不要用它扩散开放搜索。正文读取可以继续用 Firecrawl scrape 作为 requests 失败兜底，但这和 query 阶段的 Firecrawl Search 是两件事。
+
+开放搜索阶段不能只汇报“应该怎么搜”或停在 CLI help/计划。只要任务允许写入 run artifacts，就必须至少真实执行 required query sets 的核心 query 并落盘；如果当前代理没有可调用的 Codex/browser live search 工具，必须改用 Firecrawl Search API 或其他 query->URL 搜索 API 执行 query。若既不能调用搜索能力也不能落盘，必须明确标记为 `blocked/incomplete`，不得声称开放搜索完成，也不得进入 `candidate-map`。
+
 `agent_open_search_results.jsonl` 每行至少包含：
 
 ```json
@@ -288,17 +306,21 @@ PYTHONPATH=. .venv/bin/python -m tools.foi source-patrol \
   --seen-out data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.seen.jsonl \
   --attempts-out data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.attempts.jsonl \
   --workers 8 \
-  --deadline-seconds 300 \
   --json
 ```
 
 执行要求：
 
 - 默认覆盖 `configs/source_weights.yaml` 全量配置源。
+- source-patrol 使用 `configs/source_fetch_routes.yaml` 热启动：已验证可读的 282 个源直接走 requests；近期 requests-only 基线验证为 403/429、SSL/TLS、超时或 JS 空壳的 72 个源直接走 Firecrawl 主入口一次；3 个 401/付费墙源仍走 requests，默认不消耗 Firecrawl。不要每次先全量 requests-only 再让失败源即时转 Firecrawl，也不要把 Firecrawl 源的 5 个默认入口直接扩成 5 次调用。
+- 路由表不是永久结论。每次 attempts 都保留 `fetch_route/requests_attempted/firecrawl_used`；新的 requests 失败或 Firecrawl 失败需要进入下次周期性 requests-only 复测，再用 `foi build-source-fetch-routes` 更新路由。2026-07-10 全量基线是 279/354 可读、75 个 requests 失败，其中 72 个进入 Firecrawl 路由，3 个 401/付费墙保持 requests。
+- 全量 354 源巡检不要使用过短 deadline。`--deadline-seconds 300` 曾导致 333 个源被写成 `source patrol deadline exceeded`，这不是 requests 覆盖失败。正式日报应不设短 deadline，或按 50-100 个域名分批跑后合并 artifacts；若出现大量 `deadline exceeded`，必须重跑或分批补跑，不能把它当成真实 source failure。
+- 如果要节省 Firecrawl credit，先 requests-only 完成配置源巡检，再只对 requests 失败源用 Firecrawl `proxy=auto/enhanced`、较长 timeout/wait 兜底；兜底结果也要写入 attempts/seen/raw，而不是只写测试摘要。
 - attempts JSONL 行数必须等于配置源数量。
 - 每个配置源必须有 `attempted/status/entrypoints/pages_read/followed_links/items_seen/adopted_count/excluded_count/failure_reason`。
 - `source_patrol.seen.jsonl` 必须保留每个入口页和二级跟进页实际看到的链接、标题、depth、parent_url、matched、candidate_link 和 match_reason，不能只交 items_seen 数字；`matched=true` 的栏目页只用于跟进和审计，只有 `candidate_link=true` 才能进入 raw candidates。
 - 网络失败、403、超时、不可机器读取也必须记录为 `attempted=true` 和明确 `failure_reason`，不能静默当成无相关。
+- `source patrol deadline exceeded` 是执行超时/调度失败，不是该源真实不可读；不得把 deadline exceeded 计入“requests 失败率”或作为完成依据。
 - `source_patrol.jsonl` 产出的链接只是候选入口；进入正文前仍需日期、相关性和二跳追证。
 - 正式交付前质量门必须读取 `--source-patrol-attempts`。
 
@@ -389,8 +411,10 @@ site:x.com/andsimpleco "June 16, 2026"
 把 Stage 0-4 采用的结果写成 raw JSONL，再进入工具链：
 
 ```text
-raw search_results -> research-candidates -> validate-dates -> editorial-gate -> check-brief-quality -> normalize-items -> write-items/report
+raw search_results -> research-candidates -> validate-dates -> editorial-gate -> 正文缓存/抽取 -> check-brief-quality -> normalize-items -> write-items/report
 ```
+
+候选评分、日期门和编辑门不依赖正文；它们只使用 `title/snippet/url/source_type/date_evidence/query/query_set` 等轻量字段做粗筛。正文抓取只服务于通过筛选后的写作、中文扩写、二跳复核和避免只看 snippet 写文章，不得把正文抓取前置成评分门。
 
 命令：
 
@@ -416,6 +440,45 @@ PYTHONPATH=. .venv/bin/python -m tools.foi editorial-gate \
 - 研究观察类文章被当成 generic viewpoint，但它对家办治理/运营有直接价值，可以人工放入正文并标注 `main_type=research_observation`。
 - 日期口径需要保留“目标日发布，但事件日较早”的说明。
 - 人工修正后仍必须补中文字段、二跳字段和质量检查。
+
+## Stage 5b：正文缓存和正文抽取
+
+目标：后续要把每条资讯写成文章，因此通过候选筛选、准备进入写作/复核的 URL 必须形成统一正文缓存。无论 URL 来自 open search、source-patrol、source-sweep、Firecrawl fallback 还是普通 requests，写文章前都不得只保留 title/snippet。
+
+先把通过筛选的 raw/gated URL 合并成一个输入 JSONL，然后抓取正文：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi fetch-articles \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --input data/raw/search_results/YYYY-MM-DD.global_fo_daily.gated_urls.jsonl \
+  --out data/processed/articles/YYYY-MM-DD.global_fo_daily.fetch_manifest.jsonl \
+  --html-dir data/raw/articles_html/YYYY-MM-DD.global_fo_daily \
+  --cached-content data/run_logs/YYYY-MM-DD.global_fo_daily.source_patrol.seen.jsonl \
+  --failures-out data/run_logs/YYYY-MM-DD.global_fo_daily.fetch_article.failures.jsonl \
+  --json
+```
+
+再抽取正文文本：
+
+```bash
+PYTHONPATH=. .venv/bin/python -m tools.foi extract-articles \
+  --run-id YYYY-MM-DD.global_fo_daily \
+  --input data/processed/articles/YYYY-MM-DD.global_fo_daily.fetch_manifest.jsonl \
+  --out data/processed/articles/YYYY-MM-DD.global_fo_daily.articles.jsonl \
+  --text-dir data/processed/articles/YYYY-MM-DD.global_fo_daily.text \
+  --failures-out data/run_logs/YYYY-MM-DD.global_fo_daily.extract_article.failures.jsonl \
+  --min-text-length 500 \
+  --json
+```
+
+执行要求：
+
+- `fetch_manifest` 每条 URL 必须标注 `fetch_status/fetch_method/content_format/content_type/content_length/page_type/html_path/error`。只接受具体文章候选；主页、栏目/搜索页、PDF、二进制内容和超过 `--max-content-chars` 的页面必须写失败原因，不能伪装为正文。
+- `fetch_method` 可以是 `cached_source_patrol`、`requests` 或 `firecrawl`；Firecrawl key 可从 `FIRECRAWL_API_KEY` 读取，也可显式传 `--firecrawl-api-key`。
+- `content_format=markdown` 时，抽取器按 markdown 转正文；`content_format=html` 时按 HTML 抽正文。
+- source-patrol 已经跟进并缓存过的 URL，优先复用 `source_patrol.seen.jsonl` 里格式已验证的 `content`（历史 `markdown` 字段只作兼容读取），避免重复抓取；缓存命中仍须校验 URL 类型、content type、文件头和大小。
+- 正文抓取失败、正文过短、付费墙、403、不可机器读取都必须写 failures JSONL；不能在写文章时假装读过全文。
+- `articles.jsonl` 必须输出 `paragraphs/paragraph_count/extractor/quality_status`，并在传入 `--text-dir` 时写 `clean_text_path`；`html_path` 保留原始抓取证据，`clean_text_path` 保留清洗后的可读正文。单篇飞书文档按 `paragraphs` 保持中文译文后紧接对应原文引用块。后续写文章、补中文 `what_happened_zh/why_it_matters_zh` 和二跳复核时，应优先引用这些正文段落，而不是只看搜索 snippet。
 
 ## 低产出补搜
 

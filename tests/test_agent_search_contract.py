@@ -54,6 +54,9 @@ def test_research_brief_skill_requires_open_discovery_beyond_configured_sources(
     assert "最终报告目标至少提供 12 条可读资讯" in text
     assert "private_wealth_macro_en" in text
     assert "foi discovery-attempts" in text
+    assert "foi open-search" in text
+    assert "默认 `provider=codex` 不调用 Firecrawl" in text
+    assert "Firecrawl Search 是付费兜底" in text
     assert "freeform_open_sprint" in text
     assert "hard_news_core" in text
     assert "research_observation_core" in text
@@ -93,6 +96,11 @@ def test_agent_entrypoint_and_registry_do_not_make_source_pool_a_boundary():
     assert "REVISE 时不得进入 source-patrol 后续日报链路" in registry
     assert "--source-patrol-attempts" in registry
     assert "discovery-attempts" in registry
+    assert "open-search" in registry
+    assert "默认 provider=codex" in registry
+    assert "只有显式传 --provider firecrawl" in registry
+    assert "不得退回只跑 RSS/source-sweep" in registry
+    assert "requests-first + Firecrawl scrape fallback" in registry
     assert "record-open-search-results" in registry
     assert "check-open-search-coverage" in registry
     assert "搜了但没有进入链路" in registry
@@ -122,14 +130,15 @@ def test_daily_instructions_put_quality_gate_before_db_and_report():
     readme = _read("README.md")
 
     assert daily.index("跑 `foi check-brief-quality`") < daily.index("只用 quality-checked gated candidates")
-    assert "search_results -> candidates -> validate-dates -> editorial-gate -> check-brief-quality -> normalize-items -> write-items/report" in daily
+    assert "search_results -> research-candidates -> validate-dates -> editorial-gate -> 正文缓存/抽取 -> check-brief-quality -> normalize-items -> write-items/report" in daily
     assert "唯一执行说明在 `skills/global-family-office-news-brief.md`" in agents
     assert "--discovery-attempts" in daily
     assert "只有少量信息 | 不可直接放行" in review
     assert "candidate-map -> check-discovery-depth" in readme
+    assert "foi open-search" in readme
     assert "record-open-search-results" in readme
     assert "check-open-search-coverage" in readme
-    assert "research-candidates -> validate-dates -> editorial-gate -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief" in readme
+    assert "research-candidates -> validate-dates -> editorial-gate -> fetch-articles/extract-articles -> check-brief-quality --source-patrol-attempts ... --source-patrol-seen ... --discovery-attempts ... -> normalize-items -> write-items -> research-brief" in readme
 
 
 def test_project_bundles_cn_humanizer_skill_for_portable_daily_briefs():

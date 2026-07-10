@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
+import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
@@ -10,12 +14,13 @@ from urllib.parse import urljoin, urlparse
 import requests
 import yaml
 
-from tools.common.jsonl import write_jsonl
+from tools.common.jsonl import append_jsonl, write_jsonl
 from tools.common.paths import ensure_parent
 from tools.common.time import utc_now_iso
 
 
 DEFAULT_SOURCE_CONFIG = "configs/source_weights.yaml"
+DEFAULT_FETCH_ROUTE_CONFIG = "configs/source_fetch_routes.yaml"
 DEFAULT_USER_AGENT = "FamilyOfficeIntelBot/0.1 (+local source patrol; respects paywalls)"
 DEFAULT_PATROL_PATHS = [
     "/",
@@ -99,7 +104,11 @@ class LinkExtractor(HTMLParser):
         href = attr_map.get("href")
         if not href:
             return
-        self._href = urljoin(self.base_url, href)
+        try:
+            self._href = urljoin(self.base_url, href)
+        except ValueError:
+            self._href = None
+            return
         self._text = []
 
     def handle_data(self, data: str) -> None:
@@ -124,6 +133,15 @@ def load_source_weights(config_path: str = DEFAULT_SOURCE_CONFIG) -> dict[str, d
     with open(config_path, "r", encoding="utf-8") as handle:
         config = yaml.safe_load(handle) or {}
     return config.get("source_weights") or {}
+
+
+def load_fetch_routes(config_path: str | None) -> dict[str, dict]:
+    if not config_path or not os.path.exists(config_path):
+        return {}
+    with open(config_path, "r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle) or {}
+    routes = config.get("routes") or {}
+    return {str(domain): route for domain, route in routes.items() if isinstance(route, dict)}
 
 
 def _paths_for_source_type(source_type: str) -> list[str]:
@@ -205,6 +223,121 @@ def same_registered_domain(url: str, domain: str) -> bool:
 def fetch_entrypoint(url: str, user_agent: str, timeout: int) -> tuple[int, str]:
     response = requests.get(url, timeout=timeout, headers={"User-Agent": user_agent})
     return response.status_code, response.text
+
+
+def fetch_entrypoint_via_requests(
+    url: str,
+    user_agent: str,
+    timeout: int,
+    proxy: str | None = None,
+) -> tuple[int, str]:
+    kwargs = {"timeout": timeout, "headers": {"User-Agent": user_agent}}
+    if proxy:
+        kwargs["proxies"] = {"http": proxy, "https": proxy}
+    response = requests.get(url, **kwargs)
+    return response.status_code, response.text
+
+
+def _html_is_empty(html: str, status_code: int) -> bool:
+    """Check if HTML is too thin to extract links from (JS-rendered or error page)."""
+    if status_code >= 400:
+        return True
+    stripped = html.strip()
+    if len(stripped) < 20:
+        return True
+    # If it has <a> tags, it's usable even if short
+    lower = stripped.lower()
+    if '<a ' in lower:
+        return False
+    # No links — likely a JS-rendered shell or error page
+    if len(stripped) < 500:
+        return True
+    return False
+
+
+_MD_LINK_RE = re.compile(r'\[([^\]]{1,200})\]\((https?://[^)]+)\)')
+
+
+def _markdown_to_link_html(base_url: str, markdown: str) -> str:
+    """Convert markdown links to simple <a> tags so extract_links() can parse them."""
+    def _replace(match: re.Match) -> str:
+        text = match.group(1)
+        href = match.group(2)
+        return f'<a href="{href}">{text}</a>'
+    return _MD_LINK_RE.sub(_replace, markdown)
+
+
+class FirecrawlBudget:
+    """Thread-safe budget tracker for Firecrawl API calls with rate limiting."""
+
+    def __init__(self, api_key: str, max_calls: int) -> None:
+        self.api_key = api_key
+        self.max_calls = max_calls
+        self._lock = threading.Lock()
+        self._used = 0
+        self._last_call_time = 0.0
+        self._min_interval = 1.0  # minimum seconds between calls
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._used >= self.max_calls:
+                return False
+            # Rate limit: ensure minimum interval between calls
+            now = time.monotonic()
+            elapsed = now - self._last_call_time
+            if elapsed < self._min_interval:
+                time.sleep(self._min_interval - elapsed)
+            self._used += 1
+            self._last_call_time = time.monotonic()
+            return True
+
+    @property
+    def used(self) -> int:
+        return self._used
+
+
+def fetch_via_firecrawl(
+    url: str,
+    budget: FirecrawlBudget,
+    timeout_ms: int = 30000,
+    max_retries: int = 2,
+) -> tuple[int, str]:
+    """Fetch a URL via Firecrawl v2 API. Returns (status_code, markdown).
+
+    Falls back gracefully: returns (0, '') if budget exhausted or API fails.
+    Includes retry with backoff to handle rate limiting.
+    """
+    if not budget.try_acquire():
+        return 0, ""
+    try:
+        from tools.firecrawl import firecrawl_scrape
+
+        for attempt in range(max_retries + 1):
+            result = firecrawl_scrape(
+                url,
+                api_key=budget.api_key,
+                timeout_ms=timeout_ms,
+                only_main_content=True,
+            )
+            if result.get("ok"):
+                md = result.get("markdown") or ""
+                status = result.get("http_status") or 200
+                if len(md) > 100:
+                    return status, md
+                # Got ok but empty/thin content — likely rate limited, retry
+                if attempt < max_retries:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                return status, md
+            # Not ok — retry on timeout/rate limit errors
+            err = (result.get("firecrawl_error") or "").lower()
+            if attempt < max_retries and ("timeout" in err or "rate" in err or "limit" in err):
+                time.sleep(2 * (attempt + 1))
+                continue
+            return 0, ""
+        return 0, ""
+    except Exception:
+        return 0, ""
 
 
 def extract_links(url: str, html: str, limit: int) -> list[dict]:
@@ -329,6 +462,9 @@ def patrol_source(
     max_follow_links: int,
     timeout: int,
     user_agent: str,
+    proxy: str | None = None,
+    firecrawl_budget: FirecrawlBudget | None = None,
+    fetch_route: str = "requests_then_firecrawl",
 ) -> tuple[list[dict], list[dict], dict]:
     entrypoints = entrypoints_for_domain(domain, source_config, max_entrypoints)
     keywords = keywords_for_source(source_config)
@@ -348,6 +484,11 @@ def patrol_source(
         "adopted_count": 0,
         "excluded_count": 0,
         "failure_reason": "",
+        "proxy": proxy,
+        "fetch_route": fetch_route,
+        "requests_attempted": False,
+        "firecrawl_used": False,
+        "firecrawl_fallback_count": 0,
         "sample_seen_links": [],
         "created_at": utc_now_iso(),
     }
@@ -356,18 +497,48 @@ def patrol_source(
     errors: list[str] = []
     fetched_urls: set[str] = set()
     follow_queue: list[dict] = []
-    for entrypoint in entrypoints:
-        try:
-            fetched_urls.add(entrypoint)
-            status_code, html = fetch_entrypoint(entrypoint, user_agent, timeout)
-        except Exception as exc:
-            errors.append(f"{entrypoint}: {exc}")
-            continue
-        if status_code >= 400:
-            errors.append(f"{entrypoint}: HTTP {status_code}")
+    followed_content_by_url: dict[str, str] = {}
+    content_format_by_url: dict[str, str] = {}
+    read_entrypoints = entrypoints[:1] if fetch_route == "firecrawl" else entrypoints
+    attempt["read_entrypoints"] = read_entrypoints
+    for entrypoint in read_entrypoints:
+        html = ""
+        status_code = 0
+        used_firecrawl = False
+        fetched_urls.add(entrypoint)
+        if fetch_route != "firecrawl":
+            attempt["requests_attempted"] = True
+            try:
+                if proxy:
+                    status_code, html = fetch_entrypoint_via_requests(entrypoint, user_agent, timeout, proxy)
+                else:
+                    status_code, html = fetch_entrypoint(entrypoint, user_agent, timeout)
+            except Exception as exc:
+                errors.append(f"{entrypoint}: {exc}")
+        if firecrawl_budget and (fetch_route == "firecrawl" or (fetch_route == "requests_then_firecrawl" and _html_is_empty(html, status_code))):
+            fc_status, fc_html = fetch_via_firecrawl(entrypoint, firecrawl_budget)
+            if fc_html and len(fc_html) > len(html):
+                html = fc_html
+                status_code = fc_status
+                used_firecrawl = True
+                attempt["firecrawl_used"] = True
+                attempt["firecrawl_fallback_count"] += 1
+        if _html_is_empty(html, status_code):
+            if not errors or f"{entrypoint}:" not in errors[-1]:
+                errors.append(f"{entrypoint}: empty or inaccessible (HTTP {status_code})")
             continue
         attempt["pages_read"] += 1
-        links = extract_links(entrypoint, html, max_items)
+        # For Firecrawl results, convert markdown to simple HTML for link extraction
+        if used_firecrawl:
+            html_for_links = _markdown_to_link_html(entrypoint, html)
+            followed_content_by_url[entrypoint] = html
+            content_format_by_url[entrypoint] = "markdown"
+        else:
+            html_for_links = html
+            followed_content_by_url[entrypoint] = html
+            content_format_by_url[entrypoint] = "html"
+        links = [{"url": entrypoint, "title": entrypoint}]
+        links.extend(extract_links(entrypoint, html_for_links, max_items))
         _record_links(
             run_id,
             date,
@@ -383,6 +554,8 @@ def patrol_source(
             attempt,
             depth=0,
             parent_url=None,
+            content_by_url=followed_content_by_url,
+            content_format_by_url=content_format_by_url,
         )
         follow_queue.extend(_followable_links(links, keywords, date_texts, domain, fetched_urls))
     followed = 0
@@ -392,34 +565,53 @@ def patrol_source(
         url = follow["url"]
         if url in fetched_urls:
             continue
-        try:
-            fetched_urls.add(url)
-            status_code, html = fetch_entrypoint(url, user_agent, timeout)
-        except Exception as exc:
-            errors.append(f"{url}: {exc}")
-            continue
-        if status_code >= 400:
-            errors.append(f"{url}: HTTP {status_code}")
+        fetched_urls.add(url)
+        if fetch_route != "firecrawl":
+            attempt["requests_attempted"] = True
+            try:
+                if proxy:
+                    status_code, html = fetch_entrypoint_via_requests(url, user_agent, timeout, proxy)
+                else:
+                    status_code, html = fetch_entrypoint(url, user_agent, timeout)
+            except Exception as exc:
+                errors.append(f"{url}: {exc}")
+        used_firecrawl_follow = False
+        if firecrawl_budget and (fetch_route == "firecrawl" or (fetch_route == "requests_then_firecrawl" and _html_is_empty(html, status_code))):
+            fc_status, fc_html = fetch_via_firecrawl(url, firecrawl_budget)
+            if fc_html and len(fc_html) > len(html):
+                html = fc_html
+                status_code = fc_status
+                used_firecrawl_follow = True
+                attempt["firecrawl_used"] = True
+                attempt["firecrawl_fallback_count"] += 1
+        if _html_is_empty(html, status_code):
+            errors.append(f"{url}: empty or inaccessible (HTTP {status_code})")
             continue
         followed += 1
         attempt["pages_read"] += 1
         attempt["followed_links"] = followed
-        links = extract_links(url, html, max_items)
+        if used_firecrawl_follow:
+            html_for_links = _markdown_to_link_html(url, html)
+            followed_content_by_url[url] = html
+            content_format_by_url[url] = "markdown"
+        else:
+            html_for_links = html
+            followed_content_by_url[url] = html
+            content_format_by_url[url] = "html"
+        links = extract_links(url, html_for_links, max_items)
+        # Include the followed page URL itself as first item so its content
+        # gets stored in the seen record via _record_links.
+        all_items = [{"url": url, "title": follow.get("title", "")}]
+        all_items.extend(links)
         _record_links(
-            run_id,
-            date,
-            date_text,
-            domain,
-            source_config,
+            run_id, date, date_text, domain, source_config,
             url,
-            links,
-            keywords,
-            date_texts,
-            records,
-            seen_records,
-            attempt,
+            all_items,
+            keywords, date_texts, records, seen_records, attempt,
             depth=1,
             parent_url=follow.get("parent_url") or follow.get("url"),
+            content_by_url=followed_content_by_url,
+            content_format_by_url=content_format_by_url,
         )
     attempt["adopted_count"] = len(records)
     if records:
@@ -430,6 +622,43 @@ def patrol_source(
     elif errors:
         attempt["failure_reason"] = "; ".join(errors)[:500]
     return records, seen_records, attempt
+
+
+def lookup_cached_content(seen_records: list[dict], url: str) -> str | None:
+    """Look up cached markdown content for a URL from seen records.
+
+    Returns the markdown string if found and non-empty, else None.
+    Used by agents to avoid re-fetching content already obtained during source-patrol.
+    """
+    for record in seen_records:
+        if record.get("url") == url:
+            md = record.get("markdown")
+            if md:
+                return md
+    return None
+
+
+def lookup_cached_content_from_file(seen_file: str, url: str) -> str | None:
+    """Load a seen.jsonl file and look up cached markdown for a URL.
+
+    Returns the markdown string if found and non-empty, else None.
+    """
+    if not os.path.exists(seen_file):
+        return None
+    with open(seen_file, "r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("url") == url:
+                md = record.get("markdown")
+                if md:
+                    return md
+    return None
 
 
 def failed_attempt(
@@ -456,6 +685,8 @@ def failed_attempt(
         "adopted_count": 0,
         "excluded_count": 0,
         "failure_reason": reason,
+        "firecrawl_used": False,
+        "firecrawl_fallback_count": 0,
         "sample_seen_links": [],
         "created_at": utc_now_iso(),
     }
@@ -476,6 +707,8 @@ def _record_links(
     attempt: dict,
     depth: int,
     parent_url: str | None,
+    content_by_url: dict[str, str] | None = None,
+    content_format_by_url: dict[str, str] | None = None,
 ) -> None:
     existing_record_urls = {record.get("url") for record in records}
     attempt["items_seen"] += len(links)
@@ -511,6 +744,20 @@ def _record_links(
             ),
             "created_at": utc_now_iso(),
         }
+        if content_by_url is not None:
+            content = content_by_url.get(link["url"]) or None
+            content_format = (content_format_by_url or {}).get(link["url"]) or None
+            seen_record["content"] = content
+            seen_record["markdown"] = content  # Legacy field retained for cached runs.
+            seen_record["content_format"] = content_format
+            seen_record["content_type"] = "text/markdown" if content_format == "markdown" else "text/html" if content_format == "html" else None
+            seen_record["content_length"] = len(content) if content else 0
+        else:
+            seen_record["content"] = None
+            seen_record["markdown"] = None
+            seen_record["content_format"] = None
+            seen_record["content_type"] = None
+            seen_record["content_length"] = 0
         seen_records.append(seen_record)
         if len(attempt["sample_seen_links"]) < 10:
             attempt["sample_seen_links"].append(
@@ -593,9 +840,22 @@ def run_source_patrol(
     deadline_seconds: int | None = None,
     timeout: int = 15,
     user_agent: str = DEFAULT_USER_AGENT,
+    proxy: str | None = None,
+    firecrawl_api_key: str | None = None,
+    firecrawl_budget: int = 200,
+    no_firecrawl: bool = False,
+    fetch_route_config: str | None = None,
 ) -> dict:
     source_weights = load_source_weights(config_path)
+    fetch_routes = load_fetch_routes(fetch_route_config)
     allow = set(domains or [])
+    _fc_budget = None
+    if firecrawl_api_key and not no_firecrawl:
+        _fc_budget = FirecrawlBudget(firecrawl_api_key, firecrawl_budget)
+    write_jsonl(out, [])
+    if seen_out:
+        write_jsonl(seen_out, [])
+    write_jsonl(attempts_out, [])
     records: list[dict] = []
     seen_records: list[dict] = []
     attempts: list[dict] = []
@@ -604,25 +864,59 @@ def run_source_patrol(
         for domain, source_config in source_weights.items()
         if not allow or domain in allow
     ]
+    def route_for_domain(domain: str) -> str:
+        mode = fetch_routes.get(domain, {}).get("mode")
+        if mode in {"requests", "firecrawl"}:
+            return mode
+        return "requests_then_firecrawl"
     workers = max(1, workers)
-    if workers == 1 or len(selected_sources) <= 1:
-        results = [
-            patrol_source(
+    def persist_result(result: tuple[list[dict], list[dict], dict]) -> None:
+        source_records, source_seen_records, attempt = result
+        records.extend(source_records)
+        seen_records.extend(source_seen_records)
+        attempts.append(attempt)
+        append_jsonl(out, source_records)
+        if seen_out:
+            append_jsonl(seen_out, source_seen_records)
+        append_jsonl(attempts_out, [attempt])
+
+    def failed_result_for_exception(domain: str, source_config: dict, exc: BaseException) -> tuple[list[dict], list[dict], dict]:
+        return (
+            [],
+            [],
+            failed_attempt(
                 run_id,
                 date,
                 date_text,
                 domain,
                 source_config,
-                max_items_per_source,
-                max_entrypoints_per_source,
-                max_follow_links_per_source,
-                timeout,
-                user_agent,
-            )
-            for domain, source_config in selected_sources
-        ]
+                entrypoints_for_domain(domain, source_config, max_entrypoints_per_source),
+                f"source patrol worker exception: {exc}",
+            ),
+        )
+
+    if workers == 1 or len(selected_sources) <= 1:
+        for domain, source_config in selected_sources:
+            try:
+                result = patrol_source(
+                    run_id,
+                    date,
+                    date_text,
+                    domain,
+                    source_config,
+                    max_items_per_source,
+                    max_entrypoints_per_source,
+                    max_follow_links_per_source,
+                    timeout,
+                    user_agent,
+                    proxy,
+                    _fc_budget,
+                    route_for_domain(domain),
+                )
+            except Exception as exc:
+                result = failed_result_for_exception(domain, source_config, exc)
+            persist_result(result)
     else:
-        indexed_results: list[tuple[int, tuple[list[dict], list[dict], dict]]] = []
         executor = ThreadPoolExecutor(max_workers=workers)
         start_time = time.monotonic()
         futures = {
@@ -638,6 +932,9 @@ def run_source_patrol(
                 max_follow_links_per_source,
                 timeout,
                 user_agent,
+                proxy,
+                _fc_budget,
+                route_for_domain(domain),
             ): index
             for index, (domain, source_config) in enumerate(selected_sources)
         }
@@ -658,40 +955,36 @@ def run_source_patrol(
                 except TimeoutError:
                     continue
                 pending.remove(future)
-                indexed_results.append((futures[future], future.result()))
+                index = futures[future]
+                domain, source_config = selected_sources[index]
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    result = failed_result_for_exception(domain, source_config, exc)
+                persist_result(result)
         finally:
             for future in pending:
                 future.cancel()
                 index = futures[future]
                 domain, source_config = selected_sources[index]
-                indexed_results.append(
+                persist_result(
                     (
-                        index,
-                        (
-                            [],
-                            [],
-                            failed_attempt(
-                                run_id,
-                                date,
-                                date_text,
-                                domain,
-                                source_config,
-                                entrypoints_for_domain(domain, source_config, max_entrypoints_per_source),
-                                "source patrol deadline exceeded",
-                            ),
+                        [],
+                        [],
+                        failed_attempt(
+                            run_id,
+                            date,
+                            date_text,
+                            domain,
+                            source_config,
+                            entrypoints_for_domain(domain, source_config, max_entrypoints_per_source),
+                            "source patrol deadline exceeded",
                         ),
                     )
                 )
             executor.shutdown(wait=False, cancel_futures=True)
-        results = [result for _, result in sorted(indexed_results, key=lambda item: item[0])]
-    for source_records, source_seen_records, attempt in results:
-        records.extend(source_records)
-        seen_records.extend(source_seen_records)
-        attempts.append(attempt)
-    write_jsonl(out, records)
-    if seen_out:
-        write_jsonl(seen_out, seen_records)
-    write_jsonl(attempts_out, attempts)
+    firecrawl_used_count = sum(1 for a in attempts if a.get("firecrawl_used"))
+    firecrawl_fallback_total = sum(a.get("firecrawl_fallback_count", 0) for a in attempts)
     return {
         "sources": len(attempts),
         "attempted": sum(1 for attempt in attempts if attempt.get("attempted")),
@@ -699,11 +992,17 @@ def run_source_patrol(
         "seen_records": len(seen_records),
         "success_relevant": sum(1 for attempt in attempts if attempt.get("status") == "success_relevant"),
         "failed": sum(1 for attempt in attempts if attempt.get("status") == "failed"),
+        "firecrawl_used_sources": firecrawl_used_count,
+        "firecrawl_fallback_total": firecrawl_fallback_total,
+        "firecrawl_budget_used": _fc_budget.used if _fc_budget else 0,
+        "fetch_route_config": fetch_route_config,
+        "fetch_route_counts": dict(Counter(route_for_domain(domain) for domain, _ in selected_sources)),
         "out": out,
         "seen_out": seen_out,
         "attempts_out": attempts_out,
         "workers": workers,
         "deadline_seconds": deadline_seconds,
+        "proxy": proxy,
     }
 
 
@@ -724,8 +1023,13 @@ def main() -> int:
     parser.add_argument("--deadline-seconds", type=int)
     parser.add_argument("--timeout", type=int, default=15)
     parser.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
+    parser.add_argument("--proxy")
+    parser.add_argument("--firecrawl-api-key", default=os.environ.get("FIRECRAWL_API_KEY"))
+    parser.add_argument("--no-firecrawl", action="store_true", help="Disable Firecrawl fallback")
+    parser.add_argument("--firecrawl-budget", type=int, default=200, help="Max Firecrawl API calls per run (default: 200)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    firecrawl_key = None if args.no_firecrawl else args.firecrawl_api_key
     stats = run_source_patrol(
         args.run_id,
         args.date,
@@ -742,6 +1046,10 @@ def main() -> int:
         args.deadline_seconds,
         args.timeout,
         args.user_agent,
+        args.proxy,
+        firecrawl_api_key=firecrawl_key,
+        firecrawl_budget=args.firecrawl_budget,
+        no_firecrawl=args.no_firecrawl,
     )
     if args.json:
         import json

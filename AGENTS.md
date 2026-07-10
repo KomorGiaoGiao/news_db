@@ -26,7 +26,7 @@
 
 旧 events/claims/entities pipeline 和旧 CLI 入口已移除，不再作为历史兼容路径保留。未接入 `research_briefs -> research_items` 的 skill 或节点不得作为完成依据。
 
-RSS、垂直源定向搜索和 manual web search 是当前默认发现路径。任何单一搜索源失败时，必须记录失败并降级到可用路径，不要让整份日报卡死在一个 source adapter 上。
+Codex live search / browser search / Firecrawl Search 等能从 query 发现 URL 的能力，是开放发现主路径；RSS、垂直源定向搜索和 manual web search 是补充路径。RSS 不得单独作为 Stage 1 完成依据。任何单一搜索源失败时，必须记录失败并降级到可用路径，不要让整份日报卡死在一个 source adapter 上。
 
 ## 权威文档边界
 
