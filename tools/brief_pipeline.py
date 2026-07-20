@@ -1,0 +1,969 @@
+"""The rebuilt, single-path global family-office daily brief pipeline.
+
+There are exactly five stages.  Each stage writes one contract file below
+``data/daily_brief/<date>/`` and never reads legacy research tables or state.
+The only LLM work is URL discovery, review, fixed-format writing, day-level dedupe review, and structure extraction.
+"""
+from __future__ import annotations
+
+import json
+import re
+import os
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import date as Date
+from pathlib import Path
+from typing import Any
+
+from tools.brief_body import assess_body, canonical_url, html_to_article_text, markdown_to_article_text, publisher_name
+from tools.daily_brief_contract import ContractError, validate_article_body, validate_discovery_url, validate_reviewed_article
+from tools.brief_fetch import fetch
+from tools.common.jsonl import append_jsonl, read_jsonl, write_jsonl
+from tools.common.text import stable_id
+from tools.brief_publish import publish
+
+
+STAGES = ("discovery", "fetch", "review", "writing", "dedupe", "structure", "publish")
+REVIEW_WORKERS = int(os.environ.get("FOI_REVIEW_WORKERS", "20"))
+WRITING_WORKERS = 10
+STRUCTURE_WORKERS = 10
+FETCH_WORKERS = 8
+DISCOVERY_ROUNDS = 1
+MAX_ATTEMPTS = 3
+CODEX_TIMEOUT_SECONDS = 300
+
+
+def _log(message: str) -> None:
+    """Line-buffered progress for daemon logs."""
+    print(message, flush=True)
+
+
+@dataclass(frozen=True)
+class Paths:
+    root: Path
+    date: str
+
+    @property
+    def run(self) -> Path: return self.root / "data" / "daily_brief" / self.date
+    @property
+    def state(self) -> Path: return self.run / "state.json"
+    @property
+    def discovery(self) -> Path: return self.run / "discovery_urls.jsonl"
+    @property
+    def bodies(self) -> Path: return self.run / "article_bodies.jsonl"
+    @property
+    def reviewed(self) -> Path: return self.run / "reviewed_articles.jsonl"
+    @property
+    def details(self) -> Path: return self.run / "detail_briefs.jsonl"
+    @property
+    def dedupe_decisions(self) -> Path: return self.run / "dedupe_decisions.json"
+    @property
+    def structures(self) -> Path: return self.run / "event_structures.jsonl"
+    @property
+    def raw_html(self) -> Path: return self.run / "raw_html"
+
+
+def run(
+    date: str, *, workspace: str | Path = ".", model: str | None = None, fresh: bool = False,
+    search_workers: int = 20, search_rounds: int = DISCOVERY_ROUNDS,
+) -> dict[str, Any]:
+    Date.fromisoformat(date)
+    paths = Paths(Path(workspace).resolve(), date)
+    if fresh:
+        shutil.rmtree(paths.run, ignore_errors=True)
+    paths.run.mkdir(parents=True, exist_ok=True)
+    state = _load_state(paths)
+    _log(f"[foi] date={date} model={model or '-'} workers={search_workers} rounds={search_rounds} run_dir={paths.run}")
+    if not state["stages"]["discovery"]:
+        _log("[foi] stage=discovery start")
+        _run_discovery(paths, model, search_workers, search_rounds)
+        state["stages"]["discovery"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=discovery done")
+    else:
+        _log("[foi] stage=discovery skip")
+    if not state["stages"]["fetch"]:
+        _log("[foi] stage=fetch start")
+        _run_fetch(paths)
+        state["stages"]["fetch"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=fetch done")
+    else:
+        _log("[foi] stage=fetch skip")
+    if not state["stages"]["review"]:
+        _log("[foi] stage=review start")
+        _run_review(paths, model)
+        state["stages"]["review"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=review done")
+    else:
+        _log("[foi] stage=review skip")
+    if not state["stages"]["writing"]:
+        _log("[foi] stage=writing start")
+        _run_writing(paths, model)
+        state["stages"]["writing"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=writing done")
+    else:
+        _log("[foi] stage=writing skip")
+    if not state["stages"].get("dedupe"):
+        _log("[foi] stage=dedupe start")
+        _run_dedupe(paths, model)
+        state["stages"]["dedupe"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=dedupe done")
+    else:
+        _log("[foi] stage=dedupe skip")
+    if not state["stages"].get("structure"):
+        _log("[foi] stage=structure start")
+        _run_structure(paths, model)
+        state["stages"]["structure"] = True
+        # If news already published before structure existed, re-run publish to sync entities/events.
+        state["stages"]["publish"] = False
+        _save_state(paths, state)
+        _log("[foi] stage=structure done")
+    else:
+        _log("[foi] stage=structure skip")
+    if not state["stages"]["publish"]:
+        _log("[foi] stage=publish start")
+        publish(paths.run)
+        state["stages"]["publish"] = True
+        _save_state(paths, state)
+        _log("[foi] stage=publish done")
+    else:
+        _log("[foi] stage=publish skip")
+    _log("[foi] completed")
+    return {"state": "completed", "date": date, "run_dir": str(paths.run), "stages": state["stages"]}
+
+
+def status(date: str, *, workspace: str | Path = ".") -> dict[str, Any]:
+    paths = Paths(Path(workspace).resolve(), date)
+    state = _load_state(paths)
+    def _count(path: Path) -> int:
+        if not path.exists():
+            return 0
+        return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    bodies = list(read_jsonl(paths.bodies)) if paths.bodies.exists() else []
+    usable = sum(1 for row in bodies if row.get("body_status") == "usable")
+    return {
+        **state,
+        "run_dir": str(paths.run),
+        "counts": {
+            "discovery_urls": _count(paths.discovery),
+            "article_bodies": len(bodies),
+            "usable_bodies": usable,
+            "reviewed_articles": _count(paths.reviewed),
+            "detail_briefs": _count(paths.details),
+            "event_structures": _count(paths.structures),
+            "published": _count(paths.run / "published.jsonl"),
+            "fetch_failures": _count(paths.run / "fetch_failures.jsonl"),
+            "discovery_failures": _count(paths.run / "discovery_failures.jsonl"),
+        },
+    }
+
+
+def publish_run(date: str, *, workspace: str | Path = ".") -> dict[str, Any]:
+    paths = Paths(Path(workspace).resolve(), date)
+    state = _load_state(paths)
+    if not state["stages"]["writing"]:
+        raise ContractError("writing must complete before publishing")
+    if not state["stages"].get("dedupe"):
+        raise ContractError("dedupe must complete before publishing")
+    if not state["stages"].get("structure"):
+        raise ContractError("structure must complete before publishing")
+    stats = publish(paths.run)
+    state["stages"]["publish"] = True
+    _save_state(paths, state)
+    return {"state": "published", "date": date, **stats}
+
+
+def _run_discovery(paths: Paths, model: str | None, workers: int, rounds: int = DISCOVERY_ROUNDS) -> None:
+    """Run independent URL-only discovery rounds and dedupe globally."""
+    if workers < 1:
+        raise ValueError("search_workers must be positive")
+    if rounds < 1:
+        raise ValueError("search_rounds must be positive")
+    unique: dict[str, dict[str, Any]] = {}
+    round_summaries = []
+    for round_number in range(1, rounds + 1):
+        round_rows: dict[str, dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"foi-search-r{round_number}") as executor:
+            futures = {
+                executor.submit(_discovery_worker, paths, paths.date, model, round_number, index, workers, rounds): index
+                for index in range(1, workers + 1)
+            }
+            for future in as_completed(futures):
+                worker_number = futures[future]
+                run_label = f"round-{round_number}-worker-{worker_number:02d}"
+                try:
+                    rows = future.result()
+                except Exception as exc:  # noqa: BLE001 - isolate one search worker
+                    append_jsonl(paths.run / "discovery_failures.jsonl", [{
+                        "search_run": run_label,
+                        "round": round_number,
+                        "worker": worker_number,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }])
+                    _log(f"[foi] discovery worker failed {run_label}: {exc}")
+                    continue
+                for row in rows:
+                    try:
+                        validate_discovery_url(row)
+                    except Exception as exc:  # noqa: BLE001
+                        append_jsonl(paths.run / "discovery_failures.jsonl", [{
+                            "search_run": run_label,
+                            "round": round_number,
+                            "worker": worker_number,
+                            "error": f"invalid row: {exc}",
+                            "row": row,
+                        }])
+                        continue
+                    round_rows.setdefault(row["url"], row)
+        write_jsonl(paths.run / f"discovery_round_{round_number}.jsonl", round_rows.values())
+        before = len(unique)
+        for url, row in round_rows.items():
+            unique.setdefault(url, row)
+        round_summaries.append({"round": round_number, "unique_urls": len(round_rows), "new_global_urls": len(unique) - before})
+    if not unique:
+        raise ContractError("discovery produced no valid URLs")
+    write_jsonl(paths.discovery, unique.values())
+    paths.run.joinpath("discovery_summary.json").write_text(json.dumps({
+        "rounds": rounds, "workers_per_round": workers, "total_workers": rounds * workers,
+        "unique_urls": len(unique), "rounds_summary": round_summaries,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _discovery_worker(
+    paths: Paths, date: str, model: str | None, round_number: int, worker_number: int, workers: int, rounds: int,
+) -> list[dict[str, Any]]:
+    run_label = f"round-{round_number}-worker-{worker_number:02d}"
+    workstation = paths.run / "discovery_workstations" / run_label
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir(parents=True)
+    (workstation / "discovery_urls.jsonl").touch()
+    try:
+        _codex(
+            workstation,
+            _discovery_prompt(date) + f"\n你是第 {round_number}/{rounds} 轮的独立搜索工位 {worker_number}/{workers}。你必须至少提供 10 条、最多 20 条彼此不同的真实 URL；不足 10 条不得结束。search_run 必须逐字写为 {run_label}，不得自行改名或拆分。只写 discovery_urls.jsonl；每行字段只能是 url、title、search_run。",
+            model,
+            search=True,
+        )
+        return list(read_jsonl(workstation / "discovery_urls.jsonl"))
+    finally:
+        shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _run_fetch(paths: Paths) -> None:
+    api_key = os.environ.get("FIRECRAWL_API_KEY")
+    discovered = list(read_jsonl(paths.discovery))
+    completed = {row["url"] for row in read_jsonl(paths.bodies)} if paths.bodies.exists() else set()
+    pending = [row for row in discovered if row["url"] not in completed]
+    _log(f"[foi] fetch pending={len(pending)} completed={len(completed)} total={len(discovered)}")
+    if not pending:
+        return
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS, thread_name_prefix="foi-fetch") as executor:
+        futures = {
+            executor.submit(_fetch_one, row, api_key, paths.raw_html): row
+            for row in pending
+        }
+        for future in as_completed(futures):
+            discovered_row = futures[future]
+            # Persist one completed URL at a time so a stopped batch resumes
+            # from durable progress instead of repeating the whole candidate pool.
+            try:
+                body = future.result()
+            except Exception as exc:  # noqa: BLE001 - one bad URL must not kill the day
+                body = _fetch_failure_row(discovered_row, exc)
+                append_jsonl(paths.run / "fetch_failures.jsonl", [{
+                    "url": discovered_row["url"],
+                    "title": discovered_row.get("title"),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }])
+                _log(f"[foi] fetch failed {discovered_row['url']}: {exc}")
+            append_jsonl(paths.bodies, [body])
+
+
+def _fetch_failure_row(discovered: dict[str, Any], exc: BaseException) -> dict[str, Any]:
+    """Durable unusable placeholder so resume skips a permanently broken URL."""
+    url = str(discovered.get("url") or "")
+    row = {
+        "url": url,
+        "canonical_url": url,
+        "source_name": publisher_name(url) if url else "unknown",
+        "fetch_method": "error",
+        "raw_text": "",
+        "body_status": "unusable",
+        "body_reason": "body_missing",
+        "visible_date_text": None,
+        "date_published": None,
+        "date_evidence_type": None,
+        "title_original": str(discovered.get("title") or url or "unknown"),
+    }
+    validate_article_body(row)
+    return row
+
+
+def _fetch_one(discovered: dict[str, Any], api_key: str | None, raw_html_dir: Path) -> dict[str, Any]:
+    """Fetch exactly one known URL; fetch() owns retry and timeout policy."""
+    url = discovered["url"]
+    fetched = fetch(url, timeout=25, firecrawl_api_key=api_key)
+    content = str(fetched.get("content") or "")
+    is_markdown = fetched.get("content_format") == "markdown"
+    if not is_markdown and content:
+        raw_html_dir.mkdir(parents=True, exist_ok=True)
+        (raw_html_dir / f"{stable_id('html', url)}.html").write_text(content, encoding="utf-8")
+    raw_text = markdown_to_article_text(content) if is_markdown else html_to_article_text(content)
+    canonical = url if is_markdown else canonical_url(content, url)
+    assessment = assess_body(raw_text, "" if is_markdown else content)
+    row = {
+        "url": url, "canonical_url": canonical, "source_name": publisher_name(canonical),
+        "fetch_method": str(fetched.get("fetch_method") or "requests"), "raw_text": assessment.raw_text,
+        "body_status": assessment.status, "body_reason": assessment.reason,
+        "visible_date_text": assessment.visible_date_text, "date_published": assessment.date_published,
+        "date_evidence_type": assessment.date_evidence_type,
+        "title_original": discovered["title"],
+    }
+    validate_article_body(row)
+    return row
+
+
+def _run_review(paths: Paths, model: str | None) -> None:
+    workstation = paths.run / "review_workstation"
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir()
+    bodies = {row["canonical_url"]: row for row in read_jsonl(paths.bodies) if row["body_status"] == "usable"}
+    accepted_path = paths.reviewed
+    rejected_path = paths.run / "review_rejections.jsonl"
+    if not accepted_path.exists():
+        write_jsonl(accepted_path, [])
+    if not rejected_path.exists():
+        write_jsonl(rejected_path, [])
+    accepted = list(read_jsonl(accepted_path))
+    rejected = list(read_jsonl(rejected_path))
+    resolved_urls = {
+        row.get("source_url")
+        for row in [*accepted, *rejected]
+        if row.get("source_url")
+    }
+    pending_bodies = [source for source in bodies.values() if source["canonical_url"] not in resolved_urls]
+    _log(
+        f"[foi] review pending={len(pending_bodies)} accepted={len(accepted)} "
+        f"rejected={len(rejected)} total_usable={len(bodies)}"
+    )
+    tasks = []
+    # Use a bounded pool: each worker owns exactly one cached article.
+    with ThreadPoolExecutor(max_workers=REVIEW_WORKERS, thread_name_prefix="foi-review") as executor:
+        for index, source in enumerate(pending_bodies, start=1):
+            tasks.append(executor.submit(_review_one, workstation, source, paths.date, model, index))
+        for future in as_completed(tasks):
+            source, rows, error = future.result()
+            if error:
+                rejection = {"source_url": source["canonical_url"], "reason": error}
+                rejected.append(rejection)
+                append_jsonl(rejected_path, [rejection])
+                continue
+            if not rows:
+                rejection = {"source_url": source["canonical_url"], "reason": "review worker wrote no receipt"}
+                rejected.append(rejection)
+                append_jsonl(rejected_path, [rejection])
+                continue
+            try:
+                accepted_row = _validate_review_row(rows[0], source, paths.date)
+                accepted.append(accepted_row)
+                append_jsonl(accepted_path, [accepted_row])
+            except ContractError as exc:
+                rejection = {"source_url": source["canonical_url"], "reason": str(exc)}
+                rejected.append(rejection)
+                append_jsonl(rejected_path, [rejection])
+    if not accepted:
+        raise ContractError("review accepted no strictly dated, categorized articles")
+    shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _review_one(
+    root: Path, source: dict[str, Any], target_date: str, model: str | None, index: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
+    """Review one cached page in isolation so partial model output is contained."""
+    workstation = root / f"item-{index:03d}"
+    workstation.mkdir()
+    # Re-derive visible dates from cached text so date-parser fixes apply to
+    # prior fetches without spending another network request.
+    assessment = assess_body(str(source["raw_text"]))
+    task = dict(source)
+    task["visible_date_text"] = assessment.visible_date_text or source.get("visible_date_text")
+    task["date_evidence_type"] = assessment.date_evidence_type or source.get("date_evidence_type")
+    task["item_id"] = stable_id("article", source["canonical_url"])
+    write_jsonl(workstation / "article_bodies.jsonl", [task])
+    html_cache = root.parent / "raw_html" / f"{stable_id('html', source['url'])}.html"
+    page_html = html_cache.read_text(encoding="utf-8") if html_cache.exists() else ""
+    if page_html:
+        (workstation / "page.html").write_text(page_html, encoding="utf-8")
+    task["page_html"] = page_html
+    (workstation / "reviewed_articles.jsonl").touch()
+    try:
+        _codex(workstation, _review_prompt(target_date) + "\n当前目录只含一篇文章。若存在 page.html，必须同时阅读它：可从标题附近、作者块、页面顶部或元数据识别当前文章发布日期。若依据 page.html 通过日期，date_evidence 必须逐字摘录该页面中包含目标日期的最短可见片段。若不通过，必须写一行 JSON，且仅包含 decision=reject_date 或 reject_relevance、reason；通过时写一行完整审核 JSON。", model)
+        rows = list(read_jsonl(workstation / "reviewed_articles.jsonl"))
+        if len(rows) > 1:
+            return source, [], "single-article review wrote more than one row"
+        if len(rows) == 1 and rows[0].get("decision") in {"reject_date", "reject_relevance"}:
+            reason = str(rows[0].get("reason") or "model rejected without a reason")
+            return source, [], f"{rows[0]['decision']}: {reason}"
+        return task, rows, None
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        return source, [], f"review worker failed: {exc}"
+    finally:
+        shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _validate_review_row(row: dict[str, Any], source: dict[str, Any], target_date: str) -> dict[str, Any]:
+    validate_reviewed_article(row)
+    if row["source_url"] != source["canonical_url"]:
+        raise ContractError("review output URL was not the current usable fetched body")
+    if row["raw_text"] != source["raw_text"]:
+        raise ContractError("review output changed raw_text")
+    if row["source_name"] != source["source_name"] or row["title_original"] != source["title_original"]:
+        raise ContractError("review output changed program-owned source fields")
+    if not _has_target_date(source, target_date, row["date_evidence"]):
+        raise ContractError("review output lacks program-verified target-date evidence")
+    if row["item_id"] != stable_id("article", row["source_url"]):
+        raise ContractError("review output has a non-deterministic item_id")
+    if row["published_date"] != target_date:
+        raise ContractError("review output has non-target date")
+    return row
+
+
+def _has_target_date(source: dict[str, Any], target_date: str, model_evidence: str = "") -> bool:
+    """A review can pass only when the fetched page itself exposes the date."""
+    if source.get("date_published") == target_date:
+        return True
+    visible = " ".join((str(source.get("visible_date_text") or ""), model_evidence))
+    target = Date.fromisoformat(target_date)
+    month = target.strftime("%B")
+    abbreviated_month = target.strftime("%b").rstrip(".")
+    visible_matches = bool(
+        re.search(rf"\b(?:{month}|{abbreviated_month}\.?)\s+0?{target.day},?\s*{target.year}\b", visible, re.I)
+        or re.search(rf"\b0?{target.day}\s+(?:{month}|{abbreviated_month}\.?)\s+{target.year}\b", visible, re.I)
+    )
+    if not visible_matches:
+        return False
+    evidence_mentions_target = bool(
+        re.search(rf"\b(?:{month}|{abbreviated_month}\.?)\s+0?{target.day},?\s*{target.year}\b", model_evidence, re.I)
+        or re.search(rf"\b0?{target.day}\s+(?:{month}|{abbreviated_month}\.?)\s+{target.year}\b", model_evidence, re.I)
+    )
+    if evidence_mentions_target:
+        # A model-supplied HTML date must be a literal excerpt of this page.
+        page_html = str(source.get("page_html") or "")
+        return model_evidence in page_html or model_evidence in str(source.get("raw_text") or "")
+    return True
+
+
+def _run_writing(paths: Paths, model: str | None) -> None:
+    workstation = paths.run / "writing_workstation"
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir()
+    reviewed = list(read_jsonl(paths.reviewed))
+    completed = {row["item_id"] for row in read_jsonl(paths.details)} if paths.details.exists() else set()
+    pending = [article for article in reviewed if article["item_id"] not in completed]
+    if not paths.details.exists():
+        write_jsonl(paths.details, [])
+    rejected_path = paths.run / "writing_rejections.jsonl"
+    if not rejected_path.exists():
+        write_jsonl(rejected_path, [])
+    with ThreadPoolExecutor(max_workers=WRITING_WORKERS, thread_name_prefix="foi-writing") as executor:
+        tasks = [executor.submit(_write_one, workstation, article, paths.root / "skills" / "single-brief-format.md", model, index) for index, article in enumerate(pending, start=1)]
+        for future in as_completed(tasks):
+            article, detail, error = future.result()
+            if error:
+                append_jsonl(rejected_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "reason": error}])
+                continue
+            append_jsonl(paths.details, [detail])
+    if not list(read_jsonl(paths.details)):
+        raise ContractError("writing produced no publishable detail briefs")
+    shutil.rmtree(workstation, ignore_errors=True)
+
+
+
+
+def _run_dedupe(paths: Paths, model: str | None) -> None:
+    """Day-level model review for semantic duplicates and cover collisions."""
+    from tools.brief_dedupe import build_slate, enforce_cover_collisions, write_dedupe_artifacts, write_json
+    from tools.daily_brief_contract import validate_dedupe_against_slate
+
+    if not paths.details.exists():
+        raise ContractError("detail briefs required before dedupe")
+    slate = build_slate(paths.run)
+    write_json(paths.run / "slate.json", slate)
+    if not slate["items"]:
+        write_dedupe_artifacts(paths.run, {"date": paths.date, "items": []})
+        return
+
+    skill = paths.root / "skills" / "slate-dedupe-format.md"
+    workstation = paths.run / "dedupe_workstation"
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir(parents=True)
+    shutil.copyfile(skill, workstation / "slate-dedupe-format.md")
+    (workstation / "slate.json").write_text(
+        json.dumps(slate, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (workstation / "dedupe_decisions.json").write_text("{}\n", encoding="utf-8")
+    prompt = (
+        "完整读取 slate-dedupe-format.md，再读取 slate.json。"
+        "只审查语义重复与封面重复，不得搜索、打开 URL 或改写正文。"
+        "只写 dedupe_decisions.json，必须是单个合法 JSON 对象，覆盖 slate 全部 item_id。"
+        "禁止输出 Markdown 或解释性前后文。"
+    )
+    last_error = "dedupe format did not pass after 3 attempts"
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        (workstation / "dedupe_decisions.json").write_text("{}\n", encoding="utf-8")
+        try:
+            _codex(workstation, prompt if attempt == 1 else (
+                prompt + f"\n上一轮校验失败：{last_error}。请按失败原因重写完整 dedupe_decisions.json。"
+            ), model)
+            raw = (workstation / "dedupe_decisions.json").read_text(encoding="utf-8").strip()
+            if not raw:
+                raise ValueError("dedupe worker wrote empty decisions")
+            payload = json.loads(raw)
+            validated = validate_dedupe_against_slate(payload, slate)
+            enforced = enforce_cover_collisions(validated, slate)
+            validated = validate_dedupe_against_slate(enforced, slate)
+            write_dedupe_artifacts(paths.run, validated)
+            append_jsonl(paths.run / "dedupe_attempts.jsonl", [{
+                "attempt": attempt, "result": "ok", "keep": sum(1 for row in validated["items"] if row["decision"] == "keep"),
+                "suppress": sum(1 for row in validated["items"] if row["decision"] != "keep"),
+            }])
+            shutil.rmtree(workstation, ignore_errors=True)
+            return
+        except Exception as exc:  # noqa: BLE001 - collected into retry ledger
+            last_error = str(exc)
+            append_jsonl(paths.run / "dedupe_attempts.jsonl", [{
+                "attempt": attempt, "result": "error", "error": last_error[:500],
+            }])
+    raise ContractError(f"dedupe failed after {MAX_ATTEMPTS} attempts: {last_error}")
+
+
+def _run_structure(paths: Paths, model: str | None) -> None:
+    """Extract closed-vocabulary events/entities from approved article bodies."""
+    from tools.brief_dedupe import load_keep_ids
+
+    workstation_root = paths.run / "structure_workstations"
+    shutil.rmtree(workstation_root, ignore_errors=True)
+    workstation_root.mkdir()
+    reviewed = list(read_jsonl(paths.reviewed))
+    keep_ids = load_keep_ids(paths.run)
+    if keep_ids is not None:
+        reviewed = [article for article in reviewed if article["item_id"] in keep_ids]
+    completed = {row["item_id"] for row in read_jsonl(paths.structures)} if paths.structures.exists() else set()
+    pending = [article for article in reviewed if article["item_id"] not in completed]
+    if not paths.structures.exists():
+        write_jsonl(paths.structures, [])
+    rejected_path = paths.run / "structure_rejections.jsonl"
+    if not rejected_path.exists():
+        write_jsonl(rejected_path, [])
+    skill = paths.root / "skills" / "event-structure-format.md"
+    with ThreadPoolExecutor(max_workers=STRUCTURE_WORKERS, thread_name_prefix="foi-structure") as executor:
+        tasks = [
+            executor.submit(_structure_one, workstation_root, article, skill, model, index)
+            for index, article in enumerate(pending, start=1)
+        ]
+        for future in as_completed(tasks):
+            article, structure, error = future.result()
+            if error:
+                append_jsonl(rejected_path, [{
+                    "item_id": article["item_id"], "source_url": article["source_url"], "reason": error,
+                }])
+                continue
+            append_jsonl(paths.structures, [structure])
+    done = {row["item_id"] for row in read_jsonl(paths.structures)}
+    missing = [article["item_id"] for article in reviewed if article["item_id"] not in done]
+    if missing:
+        raise ContractError(f"structure missing for {len(missing)} reviewed articles")
+    shutil.rmtree(workstation_root, ignore_errors=True)
+
+
+def _structure_one(workstation_root: Path, article: dict[str, Any], skill: Path, model: str | None, index: int):
+    """Extract one article structure with format retries, same budget as writing."""
+    from tools.brief_structure import validate_structure_against_article
+
+    workstation = workstation_root / f"structure_{index}_{article['item_id']}"
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir(parents=True)
+    (workstation / "article.json").write_text(json.dumps(article, ensure_ascii=False, indent=2), encoding="utf-8")
+    shutil.copyfile(skill, workstation / "event-structure-format.md")
+    attempts_path = workstation_root.parent / "structure_attempts.jsonl"
+    base_prompt = (
+        "完整读取 event-structure-format.md，再读取 article.json 中唯一一篇文章。"
+        "不搜索、不访问 URL、不调用外部工具、不解释过程。"
+        "只写 event_structures.jsonl，且只能写一行合法 JSON。"
+        "顶层字段必须且只能是 item_id、source_url、events；item_id 与 source_url 必须逐字原样回填 article.json。"
+        "events 最多 3 条；若无可统计事件则 events 为空数组。"
+        "所有枚举必须落在 event-structure-format.md 的封闭词表。"
+        "地区字段 event_region、core_entities[].regions 只能从：中国内地、香港、新加坡、美国、英国、瑞士、欧洲、中东、阿联酋、全球、跨境 中选择；"
+        "墨西哥、加拿大等不在词表的地点不得直接填入，跨国事实用跨境或留空。"
+        "amount_original 必须是 JSON 数字（例如 50）或 null，绝不能是字符串、带货币符号文本或中文金额。"
+    )
+    prompt = base_prompt
+    last_error = "structure format did not pass after 3 attempts"
+    try:
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            write_jsonl(workstation / "event_structures.jsonl", [])
+            try:
+                _codex(workstation, prompt, model)
+                rows = list(read_jsonl(workstation / "event_structures.jsonl"))
+                if len(rows) != 1:
+                    raise ValueError(f"structure worker wrote {len(rows)} rows")
+                structure = validate_structure_against_article(rows[0], article)
+            except Exception as exc:  # noqa: BLE001 - convert validation/runtime errors into retries
+                last_error = str(exc)
+                append_jsonl(attempts_path, [{
+                    "item_id": article["item_id"],
+                    "source_url": article["source_url"],
+                    "attempt": attempt,
+                    "result": "format_error",
+                    "error": last_error,
+                }])
+                prompt = (
+                    base_prompt
+                    + "\n上一版未通过程序校验，必须重写同一篇文章的结构抽取，不得换文章。"
+                    + f"具体错误：{last_error}。"
+                    + f"item_id 必须逐字等于 {article['item_id']}；source_url 必须逐字等于 {article['source_url']}。"
+                )
+                continue
+            append_jsonl(attempts_path, [{
+                "item_id": article["item_id"],
+                "source_url": article["source_url"],
+                "attempt": attempt,
+                "result": "ok",
+            }])
+            return article, structure, None
+        return article, None, f"structure worker failed after {MAX_ATTEMPTS} attempts: {last_error}"
+    except (OSError, RuntimeError, ValueError, ContractError, subprocess.TimeoutExpired) as exc:
+        return article, None, f"structure worker failed: {exc}"
+    finally:
+        shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _write_one(
+    root: Path, article: dict[str, Any], skill: Path, model: str | None, index: int,
+) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
+    """Write and validate one approved article so a slow article cannot stall a batch."""
+    from tools.sync_feishu_detail_docs import _load_detail_briefs
+
+    workstation = root / f"item-{index:03d}"
+    workstation.mkdir()
+    attempts_path = root.parent / "writing_attempts.jsonl"
+    write_jsonl(workstation / "reviewed_articles.jsonl", [article])
+    shutil.copyfile(skill, workstation / "single-brief-format.md")
+    try:
+        prompt = _writing_prompt()
+        for format_attempt in range(1, MAX_ATTEMPTS + 1):
+            write_jsonl(workstation / "detail_briefs.jsonl", [])
+            _codex(workstation, prompt, model)
+            try:
+                details = _load_detail_briefs(workstation / "detail_briefs.jsonl")
+            except ValueError as exc:
+                append_jsonl(attempts_path, [{
+                    "item_id": article["item_id"], "source_url": article["source_url"],
+                    "attempt": format_attempt, "result": "format_error", "error": str(exc),
+                }])
+                prompt = (
+                    _writing_prompt()
+                    + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
+                    + f"具体错误：{exc}。"
+                    + "若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或 original 摘录，必须重写 paragraphs（按自然段或完整意群切开，original 仍须是 raw_text 连续摘录并跳过非正文）。"
+                )
+                continue
+            if set(details) != {article["item_id"]}:
+                append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "hard_error", "error": "writing output did not contain exactly the current article"}])
+                return article, None, "writing output did not contain exactly the current article"
+            detail = details[article["item_id"]]
+            if detail["source"]["url"] != article["source_url"] or detail["source"]["name"] != article["source_name"]:
+                append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "hard_error", "error": "detail brief changed source"}])
+                return article, None, "detail brief changed source"
+            if detail["keywords"][0] != article["category"]:
+                append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "hard_error", "error": "detail brief changed category keyword"}])
+                return article, None, "detail brief changed category keyword"
+            _validate_original_sequence(detail, article["raw_text"], article["item_id"])
+            try:
+                _validate_paragraph_split(detail, article["raw_text"], article["item_id"])
+            except ContractError as exc:
+                append_jsonl(attempts_path, [{
+                    "item_id": article["item_id"], "source_url": article["source_url"],
+                    "attempt": format_attempt, "result": "format_error", "error": str(exc),
+                }])
+                prompt = (
+                    _writing_prompt()
+                    + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
+                    + f"具体错误：{exc}。"
+                    + "若错误涉及 paragraphs 切分，必须把正文拆成多组中英对照段落；original 仍须是 raw_text 中按顺序的连续摘录，并跳过导航/广告/推荐/订阅等非正文。"
+                )
+                continue
+            append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "ok"}])
+            return article, detail, None
+        return article, None, "writing format did not pass after 3 attempts"
+    except (OSError, RuntimeError, ValueError, ContractError, subprocess.TimeoutExpired) as exc:
+        return article, None, f"writing worker failed: {exc}"
+    finally:
+        shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _writing_prompt() -> str:
+    """A compact executable contract; the long skill remains the source spec."""
+    return """完整读取 single-brief-format.md，再读取 reviewed_articles.jsonl 中唯一一条文章。你不搜索、不拒绝文章、不解释过程；即使页面像活动页，也必须根据已给 raw_text 生成合格详情。
+
+只写 detail_briefs.jsonl，且只能写一行合法 JSON。顶层字段必须且只能是：status、item_id、title_zh、quicklook_zh、keywords、paragraphs、commentary_zh、source。禁止输出 Markdown、代码围栏、reason、decision、额外字段或第二行。
+
+硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切成多组中英对照，禁止把整篇正文压成只有一组 {zh, original}；即使 raw_text 没有空行，也要按句子/意群切开。长文硬门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；任一 original 不得接近整篇正文长度。导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs。每个 original 必须是 raw_text 中按出现顺序的连续原文摘录；zh 是同段完整中文翻译；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url。
+
+以下只是字段形状示例，内容必须换成当前文章事实与原文：
+{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论，解释该事项对具体决策、服务能力或风险判断的直接含义，且只能基于正文事实作谨慎分析，不重复快览。","这里是110至180个汉字的第二段家办评论，指出正文未披露但决定实际影响的一个具体观察边界，不编造事实、不作投资建议，也不使用绝对判断。"],"source":{"name":"example.com","url":"https://example.com/story"}}
+
+现在只生成当前文章的一行 JSON 到 detail_briefs.jsonl。"""
+
+
+def _validate_original_sequence(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
+    """English blocks must be unchanged, ordered excerpts of the approved body."""
+    cursor = 0
+    for paragraph in detail["paragraphs"]:
+        original = paragraph["original"]
+        position = raw_text.find(original, cursor)
+        if position < 0:
+            raise ContractError(f"detail brief original is not an approved body excerpt: {item_id}")
+        cursor = position + len(original)
+
+
+def _cjk_len(text: str) -> int:
+    return sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+
+
+def _validate_paragraph_split(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
+    """Reject undivided or under-split bilingual bodies.
+
+    Gates:
+    1. Long articles cannot be a single {zh, original} pair.
+    2. Required minimum paragraph count scales with raw_text length.
+    3. No single original block may swallow almost the whole body.
+    """
+    paragraphs = detail.get("paragraphs") or []
+    if not paragraphs:
+        raise ContractError(f"detail brief missing paragraphs: {item_id}")
+
+    raw = (raw_text or "").strip()
+    raw_len = len(raw)
+    originals = [str(p.get("original") or "") for p in paragraphs]
+    zhs = [str(p.get("zh") or "") for p in paragraphs]
+    n = len(paragraphs)
+    max_original = max((len(o) for o in originals), default=0)
+    max_zh_cjk = max((_cjk_len(z) for z in zhs), default=0)
+
+    # Truly short notes may stay one bilingual pair.
+    if n == 1 and raw_len < 500 and max_original < 400 and max_zh_cjk < 180:
+        return
+
+    # Minimum split count by body length.
+    if raw_len >= 3000:
+        min_paras = 4
+    elif raw_len >= 1500:
+        min_paras = 3
+    elif raw_len >= 500:
+        min_paras = 2
+    else:
+        min_paras = 1
+    if n < min_paras:
+        raise ContractError(
+            "detail brief under-split bilingual paragraphs "
+            f"(got {n}, need >={min_paras}; raw_text={raw_len} chars): {item_id}"
+        )
+
+    # Even with multiple pairs, forbid one mega original that is most of the body.
+    if raw_len >= 600 and max_original >= max(800, int(raw_len * 0.7)):
+        raise ContractError(
+            "detail brief has an oversized original block that must be split further "
+            f"(max_original={max_original}, raw_text={raw_len}): {item_id}"
+        )
+    if max_zh_cjk >= 350 and n < 3 and raw_len >= 800:
+        raise ContractError(
+            "detail brief Chinese side is still too chunky; split into more bilingual pairs "
+            f"(max_zh_cjk={max_zh_cjk}, paragraphs={n}): {item_id}"
+        )
+
+
+def rewrite_details(
+    date: str,
+    item_ids: list[str] | None = None,
+    *,
+    workspace: str | Path = ".",
+    model: str | None = None,
+    workers: int = WRITING_WORKERS,
+) -> dict[str, Any]:
+    """Rewrite selected detail briefs in place, then return rewrite stats.
+
+    If item_ids is None, rewrite every published detail that currently fails the
+    multi-paragraph split gate.
+    """
+    paths = Paths(Path(workspace).resolve(), date)
+    if not paths.reviewed.exists() or not paths.details.exists():
+        raise ContractError(f"missing reviewed/details for {date}")
+    reviewed = {row["item_id"]: row for row in read_jsonl(paths.reviewed)}
+    details = {row["item_id"]: row for row in read_jsonl(paths.details)}
+    published_ids = {row["item_id"] for row in read_jsonl(paths.run / "published.jsonl")} if (paths.run / "published.jsonl").exists() else set()
+
+    if item_ids is None:
+        targets = []
+        for item_id, detail in details.items():
+            if published_ids and item_id not in published_ids:
+                continue
+            article = reviewed.get(item_id)
+            if not article:
+                continue
+            try:
+                _validate_paragraph_split(detail, article.get("raw_text") or "", item_id)
+            except ContractError:
+                targets.append(item_id)
+    else:
+        targets = list(dict.fromkeys(item_ids))
+
+    missing = [item_id for item_id in targets if item_id not in reviewed]
+    if missing:
+        raise ContractError(f"rewrite targets missing from reviewed_articles: {missing}")
+
+    # Backup current details once per rewrite batch.
+    backup = paths.run / f"detail_briefs.pre_rewrite_{Date.today().isoformat()}.jsonl"
+    if not backup.exists():
+        backup.write_text(paths.details.read_text(encoding="utf-8"), encoding="utf-8")
+
+    workstation = paths.run / "rewrite_workstation"
+    shutil.rmtree(workstation, ignore_errors=True)
+    workstation.mkdir(parents=True)
+    skill = paths.root / "skills" / "single-brief-format.md"
+    rejected_path = paths.run / "rewrite_rejections.jsonl"
+    if not rejected_path.exists():
+        write_jsonl(rejected_path, [])
+
+    rewritten: dict[str, dict[str, Any]] = {}
+    failures: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="foi-rewrite") as executor:
+        futures = {
+            executor.submit(
+                _write_one,
+                workstation,
+                reviewed[item_id],
+                skill,
+                model,
+                index,
+            ): item_id
+            for index, item_id in enumerate(targets, start=1)
+        }
+        for future in as_completed(futures):
+            item_id = futures[future]
+            article, detail, error = future.result()
+            if error or detail is None:
+                failures.append({"item_id": item_id, "reason": error or "empty detail"})
+                append_jsonl(rejected_path, [{"item_id": item_id, "source_url": article["source_url"], "reason": error or "empty detail"}])
+                _log(f"[foi] rewrite fail {item_id}: {error}")
+                continue
+            rewritten[item_id] = detail
+            _log(f"[foi] rewrite ok {item_id} paragraphs={len(detail.get('paragraphs') or [])}")
+
+    # Merge successful rewrites back into detail_briefs.jsonl, keep order stable.
+    merged = []
+    seen = set()
+    for row in read_jsonl(paths.details):
+        item_id = row["item_id"]
+        if item_id in rewritten:
+            merged.append(rewritten[item_id])
+        else:
+            merged.append(row)
+        seen.add(item_id)
+    for item_id, detail in rewritten.items():
+        if item_id not in seen:
+            merged.append(detail)
+    write_jsonl(paths.details, merged)
+    shutil.rmtree(workstation, ignore_errors=True)
+
+    result = {
+        "date": date,
+        "targets": len(targets),
+        "rewritten": len(rewritten),
+        "failed": len(failures),
+        "failed_ids": [row["item_id"] for row in failures],
+        "rewritten_ids": sorted(rewritten),
+        "backup": str(backup),
+    }
+    _log(f"[foi] rewrite done {result}")
+    return result
+
+
+def _codex(workstation: Path, prompt: str, model: str | None, *, search: bool = False) -> None:
+    command = ["codex"]
+    if search:
+        # Codex CLI v0.141 exposes web search on the top-level command, not
+        # under ``codex exec``.  Keep it before the subcommand for both local
+        # smoke tests and the twenty independent discovery workstations.
+        command.append("--search")
+    command.extend(["exec", "--ephemeral", "--cd", str(workstation), "--sandbox", "workspace-write", "--skip-git-repo-check"])
+    if model:
+        command.extend(["--model", model])
+    command.append(prompt)
+    failures = []
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            result = subprocess.run(
+                command, text=True, capture_output=True, timeout=CODEX_TIMEOUT_SECONDS, check=False,
+                start_new_session=True,
+            )
+        except subprocess.TimeoutExpired:
+            failures.append(f"attempt {attempt}/{MAX_ATTEMPTS}: timed out after {CODEX_TIMEOUT_SECONDS}s")
+            continue
+        if result.returncode == 0:
+            return
+        failures.append(f"attempt {attempt}/{MAX_ATTEMPTS}: {result.stderr[-1000:]}")
+    raise RuntimeError(f"codex {workstation.name} failed after {MAX_ATTEMPTS} attempts: {' | '.join(failures)}")
+
+
+def _load_state(paths: Paths) -> dict[str, Any]:
+    if paths.state.exists():
+        state = json.loads(paths.state.read_text(encoding="utf-8"))
+        stages = dict(state.get("stages") or {})
+        for stage in STAGES:
+            stages.setdefault(stage, False)
+        if stages.get("publish") and not stages.get("structure"):
+            stages["structure"] = paths.structures.exists()
+        # Historical runs completed before dedupe stage should not re-enter it.
+        if stages.get("publish") and not stages.get("dedupe"):
+            stages["dedupe"] = True
+        state["stages"] = stages
+        return state
+    return {"date": paths.date, "stages": {stage: False for stage in STAGES}}
+
+
+def _save_state(paths: Paths, state: dict[str, Any]) -> None:
+    paths.state.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _discovery_prompt(date: str) -> str:
+    return f"""你是一名专注于全球家族办公室（Family Office）的新闻研究助手。
+目标是找到严格属于 {date} 的全球家办资讯 URL。并行搜索必须覆盖以下 11 类：
+1. 人员与团队变动：家办高管任命、离职、团队扩张、投资负责人更替、顾问或专业服务团队调整。
+2. 家办 / 家族企业结构变化：新设、拆分、合并、重组家办；家族控股平台、家族企业、投资实体或治理架构调整。
+3. 传承与治理：代际交接、继任、家族宪章、董事会治理、家族决策机制、下一代培养。
+4. 家族纠纷与继承争议：继承权、遗嘱、遗产分配、控制权争夺或家族内部纠纷。
+5. 信托、税务与财富结构：信托、基金会、保险、资产持有架构、税务筹划、财富保护与传承工具。
+6. 税务居民、身份与跨境规划：移居、税务居民、国籍、居留、跨境资产及司法辖区规划。
+7. 慈善、基金会与影响力：家族慈善、基金会捐赠、公益项目、影响力投资。
+8. 诉讼、监管与争议：监管调查、处罚、制裁、欺诈指控、商业诉讼或外部法律争议。
+9. 投资与配置动向：直接投资、基金、资产配置、并购、融资、退出、地产、私募和创投。
+10. 区域迁移与生态变化：家办迁址、财富中心竞争、区域政策、服务机构集聚或市场环境变化。
+11. 其他家办相关资讯：仍与家办、家族财富、家族企业或超高净值人群密切相关但不属于前十类。
+
+这是第一阶段，只求尽可能扩大真实 URL 候选池；不要判断最终是否家办相关、不要判断采用与否、不要编造 URL。只返回页面、标题、署名日期、页面元数据或可靠搜索结果明确显示为 {date} 的 URL；不得用相邻日期、更新时间或搜索页日期冒充发布日期。每行 JSON 只能写 url、title、search_run。"""
+
+
+def _review_prompt(date: str) -> str:
+    return f"""只读取 article_bodies.jsonl。对每条可用正文，只能依据输入中的 date_published、visible_date_text 和 raw_text 判断发布日期是否严格为 {date}。
+
+日期拒绝硬规则：只要 date_published、visible_date_text 或 raw_text 中任意一处存在明确且属于当前文章的发布日期，证明其发布于 {date}，你绝对不得输出 reject_date，必须继续做相关性与分类判断。三处证据之间不需要重复印证，一处成立即通过日期门。只有三处都没有可归属给当前文章的 {date} 发布日期证据，或唯一可归属的发布日期明确是其他日期时，才可以输出 reject_date。不得把活动日期、图片日期、正文历史日期、推荐文章日期或更新时间当作发布日期。
+对通过日期且与家办、家族财富、家族企业或超高净值人群有关系的文章，判断其唯一主分类：人员与团队变动、家办 / 家族企业结构变化、传承与治理、家族纠纷与继承争议、信托、税务与财富结构、税务居民、身份与跨境规划、慈善、基金会与影响力、诉讼、监管与争议、投资与配置动向、区域迁移与生态变化、其他家办相关资讯。没有实质关系的文章不输出。
+只输出 reviewed_articles.jsonl。每行字段必须且只能为 item_id、source_url、source_name、title_original、published_date、date_evidence、category、region_tags、content_shape、raw_text。item_id 用 article_ 加 source_url 的稳定 hash；content_shape 只能为具体事件、趋势观察、政策解读、榜单 / 报告。不得搜索、不得补事实。"""

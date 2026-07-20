@@ -1,5 +1,0 @@
-# Family Office Intel schedule example.
-# Edit /Users/x/Desktop/资讯数据库 if your checkout moves.
-
-# Daily reminder to start the researcher-led brief. There is no one-click legacy daily script.
-30 7 * * * cd /Users/x/Desktop/资讯数据库 && printf 'Read AGENTS.md and run the global-family-office-news-brief chain for %s\n' "$(date +\\%F)" >> logs/daily-reminder.log

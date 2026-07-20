@@ -1,0 +1,180 @@
+"""Deterministic cover-image resolution for the public daily-brief gallery.
+
+The resolver is intentionally program-owned: it never asks an LLM to choose
+an image.  Article metadata is preferred; Wikimedia Commons is a licensed,
+neutral fallback for records without an original image.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from html import unescape
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+USER_AGENT = "FamilyOfficeIntel/1.0 (daily brief cover resolver)"
+ACCEPTED_LICENSES = ("CC0", "Public domain", "CC BY", "CC BY-SA")
+SENSITIVE_CATEGORIES = frozenset({"家族纠纷与继承争议", "诉讼、监管与争议"})
+
+# Ordered on purpose.  Queries must not be invented per article by a model.
+CATEGORY_QUERIES: dict[str, tuple[str, ...]] = {
+    "人员与团队变动": ("office interior", "business conference room"),
+    "家办 / 家族企业结构变化": ("corporate headquarters", "boardroom interior"),
+    "传承与治理": ("family business", "boardroom interior"),
+    "家族纠纷与继承争议": ("courthouse building", "justice building"),
+    "信托、税务与财富结构": ("legal documents desk", "historic bank building"),
+    "税务居民、身份与跨境规划": ("international airport terminal", "world map"),
+    "慈善、基金会与影响力": ("community volunteering", "charity event"),
+    "诉讼、监管与争议": ("courthouse building", "government building"),
+    "投资与配置动向": ("financial district skyline", "stock exchange building"),
+    "区域迁移与生态变化": ("financial district skyline", "city skyline"),
+    "其他家办相关资讯": ("financial district skyline", "office interior"),
+}
+REJECT_TITLE = re.compile(r"\b(logo|icon|flag|map|diagram|chart|graph|coat of arms|portrait|headshot)\b", re.I)
+
+
+@dataclass(frozen=True)
+class CoverAsset:
+    strategy: str
+    image_url: str
+    title: str
+    commons_page_url: str | None = None
+    artist: str | None = None
+    license: str | None = None
+    license_url: str | None = None
+
+    def ledger(self) -> dict[str, str | None]:
+        return asdict(self)
+
+
+def original_metadata_cover(url: str, *, timeout: int = 20) -> CoverAsset | None:
+    """Return an article's own social-card image, if its current HTML exposes one."""
+    try:
+        with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout) as response:
+            html = response.read(2_000_000).decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    for property_name in ("og:image", "twitter:image"):
+        match = re.search(
+            rf"<meta\b[^>]*(?:property|name)=[\"']{re.escape(property_name)}[\"'][^>]*content=[\"'](?P<url>https?://[^\"']+)",
+            html, re.I,
+        )
+        if not match:
+            match = re.search(
+                rf"<meta\b[^>]*content=[\"'](?P<url>https?://[^\"']+)[\"'][^>]*(?:property|name)=[\"']{re.escape(property_name)}[\"']",
+                html, re.I,
+            )
+        if match:
+            return CoverAsset("original_metadata", unescape(match.group("url")), "Article metadata image")
+    return None
+
+
+def commons_cover(
+    category: str, *, region_tags: list[str] | None = None, excluded_titles: set[str] | None = None,
+) -> CoverAsset | None:
+    """Select the first landscape, reusable Commons image from fixed queries."""
+    queries = CATEGORY_QUERIES.get(category, CATEGORY_QUERIES["其他家办相关资讯"])
+    # A region only narrows skyline-like location imagery; no free-form article terms.
+    if category == "区域迁移与生态变化" and region_tags:
+        queries = tuple(f"{region} skyline" for region in region_tags[:1]) + queries
+    for query in queries:
+        candidates = _commons_search(query)
+        for item in candidates:
+            if _usable(item) and str(item.get("title") or "") not in (excluded_titles or set()):
+                return _asset_from_commons(item)
+    return None
+
+
+def resolve_cover(
+    source_url: str, category: str, *, region_tags: list[str] | None = None, excluded_titles: set[str] | None = None,
+) -> CoverAsset | None:
+    return original_metadata_cover(source_url) or commons_cover(category, region_tags=region_tags, excluded_titles=excluded_titles)
+
+
+def download_resolved_cover(
+    source_url: str, category: str, target: Path, *, region_tags: list[str] | None = None,
+    excluded_titles: set[str] | None = None, skip_original: bool = False,
+) -> tuple[CoverAsset, Path]:
+    """Download an article image, falling back to Commons if it is not an image.
+
+    Open Graph tags occasionally point to an opaque download such as ``.bin``.
+    A URL in metadata is not enough evidence that Feishu can render it.
+    When ``skip_original`` is true (cover collision / forced regenerate), only
+    Wikimedia Commons is considered.
+    """
+    if not skip_original:
+        original = original_metadata_cover(source_url)
+        if original is not None:
+            try:
+                return original, download_cover(original, target)
+            except (OSError, ValueError):
+                pass
+    fallback = commons_cover(category, region_tags=region_tags, excluded_titles=excluded_titles)
+    if fallback is None:
+        raise ValueError("no usable original or Wikimedia Commons cover")
+    return fallback, download_cover(fallback, target)
+
+
+def download_cover(asset: CoverAsset, target: Path) -> Path:
+    """Download a resolved cover with a stable extension for Base attachment upload."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    request = Request(asset.image_url, headers={"User-Agent": USER_AGENT})
+    with urlopen(request, timeout=60) as response:
+        data = response.read()
+        content_type = response.headers.get_content_type()
+    if len(data) < 1_000 or not content_type.startswith("image/"):
+        raise ValueError("cover download did not return a usable image")
+    extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(content_type, ".img")
+    output = target.with_suffix(extension)
+    output.write_bytes(data)
+    return output
+
+
+def _commons_search(query: str) -> list[dict]:
+    params = {
+        "action": "query", "generator": "search", "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": "12",
+        "prop": "imageinfo", "iiprop": "url|size|extmetadata", "iiurlwidth": "1600", "format": "json", "origin": "*",
+    }
+    request = Request(f"{COMMONS_API}?{urlencode(params)}", headers={"User-Agent": USER_AGENT})
+    try:
+        with urlopen(request, timeout=45) as response:
+            data = json.load(response)
+    except (OSError, json.JSONDecodeError):
+        return []
+    return list((data.get("query") or {}).get("pages", {}).values())
+
+
+def _usable(page: dict) -> bool:
+    info = (page.get("imageinfo") or [{}])[0]
+    metadata = info.get("extmetadata") or {}
+    title = str(page.get("title") or "")
+    license_name = str((metadata.get("LicenseShortName") or {}).get("value") or "")
+    width, height = int(info.get("width") or 0), int(info.get("height") or 0)
+    return bool(
+        (info.get("thumburl") or info.get("url"))
+        and any(value in license_name for value in ACCEPTED_LICENSES)
+        and width >= 1000 and height >= 700 and width >= height
+        and not REJECT_TITLE.search(title)
+    )
+
+
+def _asset_from_commons(page: dict) -> CoverAsset:
+    info = (page.get("imageinfo") or [{}])[0]
+    metadata = info.get("extmetadata") or {}
+    title = str(page["title"])
+    filename = title.removeprefix("File:").replace(" ", "_")
+    return CoverAsset(
+        strategy="wikimedia_commons", image_url=str(info.get("thumburl") or info["url"]), title=title,
+        commons_page_url=f"https://commons.wikimedia.org/wiki/{filename}",
+        artist=_text_metadata(metadata, "Artist"), license=_text_metadata(metadata, "LicenseShortName"),
+        license_url=_text_metadata(metadata, "LicenseUrl"),
+    )
+
+
+def _text_metadata(metadata: dict, key: str) -> str | None:
+    value = str((metadata.get(key) or {}).get("value") or "").strip()
+    return re.sub(r"<[^>]+>", "", unescape(value)).strip() or None

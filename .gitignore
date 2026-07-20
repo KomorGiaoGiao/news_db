@@ -25,3 +25,7 @@ logs/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Codex CLI run artifacts.
+agent.log
+agent.exit
