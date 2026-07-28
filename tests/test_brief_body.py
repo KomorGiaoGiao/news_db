@@ -38,3 +38,9 @@ def test_prefers_structured_metadata_over_dates_in_article_body():
     html = '<meta property="article:published_time" content="2026-07-16T09:00:00Z"><article><p>On July 8, 2026, history happened.</p></article>'
     result = assess_body("July 8, 2026 " + "A" * 1000, html)
     assert (result.date_published, result.date_evidence_type) == ("2026-07-16", "meta_article_published_time")
+
+
+def test_extracts_chinatax_pubdate_metadata():
+    html = '<meta name="PubDate" content="2026-07-24 16:49:21">'
+    result = assess_body("正文" * 500, html)
+    assert (result.date_published, result.date_evidence_type) == ("2026-07-24", "meta_pubdate")

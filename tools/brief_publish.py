@@ -36,7 +36,12 @@ def canonical_source_url(url: str) -> str:
     return url
 
 
-def publish(run_dir: str | Path) -> dict[str, int | str | bool]:
+def publish(
+    run_dir: str | Path,
+    *,
+    refresh_existing_docs: bool = True,
+    item_ids: set[str] | None = None,
+) -> dict[str, int | str | bool]:
     """Create/update detail Docx, news rows, entities and quantifiable events.
 
     Wiki hierarchy is fixed as:
@@ -79,6 +84,10 @@ def publish(run_dir: str | Path) -> dict[str, int | str | bool]:
         target_ids = set(reviewed) & set(details) & set(structures)
         if not target_ids:
             raise ValueError("no reviewed+detail+structure items available to publish")
+    if item_ids is not None:
+        target_ids &= set(item_ids)
+        if not target_ids:
+            raise ValueError("requested item_ids contain no publishable daily-brief items")
     reviewed = {item_id: reviewed[item_id] for item_id in target_ids}
     details = {item_id: details[item_id] for item_id in target_ids}
     structures = {item_id: structures[item_id] for item_id in target_ids}
@@ -107,10 +116,10 @@ def publish(run_dir: str | Path) -> dict[str, int | str | bool]:
         entry = prior.get(item_id, {})
         doc_url = str(entry.get("detail_doc_url") or "")
         xml = render_single_brief_xml(detail, fallback_title=detail["title_zh"])
-        if doc_url:
+        if doc_url and refresh_existing_docs:
             _lark(["docs", "+update", "--as", "user", "--doc", doc_url, "--command", "overwrite", "--content", xml, "--format", "json"])
             updated_docs += 1
-        else:
+        elif not doc_url:
             response = _lark([
                 "docs", "+create", "--as", "user",
                 "--parent-token", date_folder["node_token"],
@@ -400,20 +409,36 @@ def ensure_daily_gallery_view(base_token: str, table_id: str, daily_date: str) -
         view_id = _created_view_id(response)
         if not view_id:
             raise RuntimeError(f"Feishu did not return a gallery view ID for {name!r}")
-    _lark([
+    _lark_idempotent([
         "base", "+view-set-filter", "--as", "user", "--base-token", base_token, "--table-id", table_id,
         "--view-id", view_id,
         "--json", json.dumps({"logic": "and", "conditions": [["发布日期", "==", f"ExactDate({daily_date})"]]}, ensure_ascii=False),
     ])
-    _lark([
+    _lark_idempotent([
         "base", "+view-set-visible-fields", "--as", "user", "--base-token", base_token, "--table-id", table_id,
         "--view-id", view_id, "--json", json.dumps({"visible_fields": GALLERY_FIELDS}, ensure_ascii=False),
     ])
-    _lark([
+    _lark_idempotent([
         "base", "+view-set-card", "--as", "user", "--base-token", base_token, "--table-id", table_id,
         "--view-id", view_id, "--json", json.dumps({"cover_field": GALLERY_COVER_FIELD}, ensure_ascii=False),
     ])
     return {"view_id": view_id, "name": name}
+
+
+def _lark_idempotent(args: list[str]) -> dict[str, Any]:
+    """Run a view mutation, accepting Feishu's false-positive idempotent error.
+
+    The Base API sometimes returns ``no operation produced`` when a requested
+    view configuration is already stored.  That is a successful no-op for
+    filter/card/visible-field setup and must not abort an otherwise completed
+    daily publication.
+    """
+    try:
+        return _lark(args)
+    except RuntimeError as exc:
+        if "no operation produced" in str(exc):
+            return {}
+        raise
 
 
 
@@ -900,7 +925,7 @@ def _create_monthly_news_table(
     by_name = {str(field.get("name") or ""): field for field in template_fields}
     ordered_names = [
         "标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL",
-        "发布日期", "内容形态", "严格日期已核", "是否敏感", "封面", "可统计事件",
+        "发布日期", "封面", "内容形态", "严格日期已核", "是否敏感", "可统计事件", "最后更新",
     ]
     create_fields = []
     for field_name in ordered_names:
@@ -1058,8 +1083,29 @@ def _ensure_cover(
     if not force_regenerate:
         if has_remote_cover:
             return prior_cover if isinstance(prior_cover, dict) else {"strategy": "existing"}
-        if isinstance(prior_cover, dict) and prior_cover.get("strategy") not in {"none", "failed"}:
-            return prior_cover
+        # A local published ledger describes the intended cover, not proof that
+        # the current Base attachment cell still contains it.  In particular,
+        # rebuilding a monthly table deletes every attachment.  Re-upload (or
+        # regenerate) whenever the remote record has no cover.
+        cached = next(
+            (path for suffix in (".jpg", ".jpeg", ".png", ".webp", ".img")
+             if (path := (run_path / "covers" / item_id).with_suffix(suffix)).is_file()
+             and path.stat().st_size >= 1_000),
+            None,
+        )
+        if cached is not None:
+            try:
+                _lark([
+                    "base", "+record-upload-attachment", "--as", "user", "--base-token", base_token,
+                    "--table-id", table_id, "--record-id", record_id,
+                    "--field-id", cover_field_id or resolve_cover_field_id(base_token, table_id),
+                    "--file", os.path.relpath(cached, Path.cwd()),
+                ])
+                return prior_cover if isinstance(prior_cover, dict) else {"strategy": "cached"}
+            except RuntimeError:
+                # A stale local image must not prevent the deterministic
+                # source/Commons resolver below from trying a fresh asset.
+                pass
     try:
         asset, image = download_resolved_cover(
             source_url, category, run_path / "covers" / item_id,

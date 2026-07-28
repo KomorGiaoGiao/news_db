@@ -2,7 +2,19 @@ import json
 
 import pytest
 
-from tools.brief_pipeline import Paths, _codex, _has_target_date, _run_discovery, _run_fetch, _run_review, run
+from tools.brief_pipeline import (
+    DEFAULT_SEARCH_WORKERS,
+    Paths,
+    _codex,
+    _has_target_date,
+    _rewrite_chinese_detail_as_original,
+    _validate_chinese_original_sequence,
+    _validate_original_sequence,
+    _run_discovery,
+    _run_fetch,
+    _run_review,
+    run,
+)
 from tools.common.jsonl import read_jsonl, write_jsonl
 from tools.daily_brief_contract import ContractError
 from tools.common.text import stable_id
@@ -71,6 +83,48 @@ def test_html_date_evidence_must_be_a_literal_page_excerpt():
     assert not _has_target_date(source, "2026-07-16", "Jul 16, 2026 elsewhere")
 
 
+def test_html_chinese_iso_date_evidence_is_sufficient_when_literal():
+    source = {
+        "date_published": None,
+        "visible_date_text": None,
+        "raw_text": "",
+        "page_html": '<span>发布时间：2026-07-24 16:49:21</span>',
+    }
+    assert _has_target_date(source, "2026-07-24", "发布时间：2026-07-24 16:49:21")
+    assert not _has_target_date(source, "2026-07-24", "发布时间：2026-07-25 16:49:21")
+
+
+def test_html_date_value_is_sufficient_when_chinatax_markup_splits_label_and_value():
+    source = {
+        "date_published": None,
+        "visible_date_text": None,
+        "raw_text": "",
+        "page_html": '<span>发布时间：<PUBLISHTIME>2026-07-24 16:49:21</PUBLISHTIME></span>',
+    }
+    assert _has_target_date(source, "2026-07-24", "2026-07-24 16:49:21")
+
+
+def test_chinese_source_accepts_null_original_paragraphs():
+    detail = {"paragraphs": [{"zh": "财政部税务总局发布公告。", "original": None}]}
+    _validate_original_sequence(detail, "财政部税务总局发布公告。", "article_cn")
+    _validate_chinese_original_sequence(detail, "财政部税务总局发布公告。", "article_cn")
+
+
+def test_chinese_source_rejects_rewritten_original_paragraphs():
+    detail = {"paragraphs": [{"zh": "财政部发布新规。", "original": None}]}
+    with pytest.raises(ContractError, match="Chinese original is not an approved body excerpt"):
+        _validate_chinese_original_sequence(detail, "财政部税务总局发布公告。", "article_cn")
+
+
+def test_rewrite_chinese_detail_uses_approved_original_text_without_translation():
+    article = {"item_id": "article_cn", "raw_text": "财政部税务总局发布公告。"}
+    detail = {"paragraphs": [{"zh": "译文", "original": "财政部税务总局发布公告。"}]}
+
+    rewritten = _rewrite_chinese_detail_as_original(article, detail)
+
+    assert rewritten["paragraphs"] == [{"zh": "财政部税务总局发布公告。", "original": None}]
+
+
 def test_review_rederives_visible_date_from_cached_body(tmp_path, monkeypatch):
     paths = Paths(tmp_path, "2026-07-16")
     paths.run.mkdir(parents=True)
@@ -85,6 +139,34 @@ def test_review_rederives_visible_date_from_cached_body(tmp_path, monkeypatch):
         write_jsonl(workstation / "reviewed_articles.jsonl", [{"item_id": stable_id("article", source), "source_url": source,
             "source_name": "example.com", "title_original": "Story", "published_date": "2026-07-16", "date_evidence": "visible",
             "category": "投资与配置动向", "region_tags": ["美国"], "content_shape": "具体事件", "raw_text": raw}])
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_review(paths, None)
+    assert len(list(read_jsonl(paths.reviewed))) == 1
+
+
+def test_review_rederives_chinatax_pubdate_from_cached_html(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-24")
+    paths.run.mkdir(parents=True)
+    source = "https://example.com/tax"
+    raw = "正文" * 500
+    write_jsonl(paths.bodies, [{"url": source, "canonical_url": source, "source_name": "example.com", "fetch_method": "http",
+        "raw_text": raw, "body_status": "usable", "body_reason": "ok", "visible_date_text": None,
+        "date_published": None, "date_evidence_type": None, "title_original": "公告"}])
+    raw_html = paths.raw_html
+    raw_html.mkdir()
+    (raw_html / f"{stable_id('html', source)}.html").write_text(
+        '<meta name="PubDate" content="2026-07-24 16:49:21">', encoding="utf-8"
+    )
+
+    def fake_codex(workstation, *_args, **_kwargs):
+        body = next(read_jsonl(workstation / "article_bodies.jsonl"))
+        assert body["date_published"] == "2026-07-24"
+        write_jsonl(workstation / "reviewed_articles.jsonl", [{
+            "item_id": stable_id("article", source), "source_url": source, "source_name": "example.com",
+            "title_original": "公告", "published_date": "2026-07-24", "date_evidence": "2026-07-24 16:49:21",
+            "category": "信托、税务与财富结构", "region_tags": ["中国内地"], "content_shape": "政策解读", "raw_text": raw,
+        }])
+
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_review(paths, None)
     assert len(list(read_jsonl(paths.reviewed))) == 1
@@ -163,7 +245,7 @@ def test_discovery_runs_independent_workers_and_deduplicates_urls(tmp_path, monk
     paths.run.mkdir(parents=True)
     calls = []
 
-    def fake_codex(workstation, _prompt, _model, *, search=False):
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         calls.append((workstation.name, search))
         index = workstation.name.rsplit("-", 1)[1]
         write_jsonl(workstation / "discovery_urls.jsonl", [
@@ -188,7 +270,7 @@ def test_discovery_respects_search_rounds_parameter(tmp_path, monkeypatch):
     paths.run.mkdir(parents=True)
     calls = []
 
-    def fake_codex(workstation, _prompt, _model, *, search=False):
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         calls.append((workstation.name, search, _prompt))
         index = workstation.name.rsplit("-", 1)[1]
         write_jsonl(workstation / "discovery_urls.jsonl", [
@@ -207,6 +289,110 @@ def test_discovery_respects_search_rounds_parameter(tmp_path, monkeypatch):
     assert summary["rounds"] == 1 and summary["total_workers"] == 5 and summary["unique_urls"] == 5
     assert (paths.run / "discovery_round_1.jsonl").exists()
     assert not (paths.run / "discovery_round_2.jsonl").exists()
+
+
+def test_default_discovery_uses_seven_distinct_regional_workstations(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    prompts = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, **_kwargs):
+        prompts.append(prompt)
+        write_jsonl(workstation / "discovery_urls.jsonl", [{
+            "url": f"https://example.com/{workstation.name}",
+            "title": "Story",
+            "search_run": workstation.name,
+        }])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, DEFAULT_SEARCH_WORKERS, rounds=1)
+
+    assert DEFAULT_SEARCH_WORKERS == 7
+    assert len(prompts) == 7
+    for responsibility in (
+        "中国大陆：政策、监管与司法",
+        "中国大陆：家族财富与商业生态",
+        "香港、新加坡及亚洲跨境",
+        "北美",
+        "欧洲、英国与瑞士",
+        "中东、阿联酋及新兴财富中心",
+        "全球补漏",
+    ):
+        assert sum(responsibility in prompt for prompt in prompts) == 1
+    china_policy_prompt = next(prompt for prompt in prompts if "中国大陆：政策、监管与司法" in prompt)
+    assert "mof.gov.cn" in china_policy_prompt
+    assert "chinatax.gov.cn" in china_policy_prompt
+    assert "离岸信托" in china_policy_prompt
+
+
+def test_discovery_prompt_requires_30_to_40_urls_and_uses_search_timeout_policy(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+        calls.append({
+            "search": search,
+            "max_attempts": max_attempts,
+            "timeout_seconds": timeout_seconds,
+            "prompt": prompt,
+        })
+        write_jsonl(workstation / "discovery_urls.jsonl", [
+            {"url": f"https://example.com/{workstation.name}", "title": "Story", "search_run": workstation.name},
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["search"] is True
+    assert call["max_attempts"] == 2
+    assert call["timeout_seconds"] == 600
+    assert "至少提供 30 条" in call["prompt"]
+    assert "最多 40 条" in call["prompt"]
+    assert "边搜边落盘" in call["prompt"]
+
+
+def test_discovery_partial_harvest_keeps_urls_when_codex_fails(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+
+    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+        write_jsonl(workstation / "discovery_urls.jsonl", [
+            {"url": "https://example.com/partial-a", "title": "A", "search_run": workstation.name},
+            {"url": "https://example.com/partial-b", "title": "B", "search_run": workstation.name},
+        ])
+        raise RuntimeError("timed out after 600s")
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+
+    rows = list(read_jsonl(paths.discovery))
+    assert {row["url"] for row in rows} == {
+        "https://example.com/partial-a",
+        "https://example.com/partial-b",
+    }
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert len(failures) == 1
+    assert failures[0]["partial_harvest"] is True
+    assert failures[0]["harvested"] == 2
+    assert "RuntimeError" in failures[0]["error"]
+
+
+def test_discovery_failure_without_urls_still_records_error(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+
+    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+        raise RuntimeError("codex boom")
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    with pytest.raises(ContractError, match="discovery produced no valid URLs"):
+        _run_discovery(paths, None, 1, rounds=1)
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert len(failures) == 1
+    assert failures[0].get("partial_harvest") is not True
+    assert "codex boom" in failures[0]["error"]
 
 
 def test_codex_places_live_search_before_exec(tmp_path, monkeypatch):
@@ -271,7 +457,7 @@ def test_discovery_isolates_one_worker_failure(tmp_path, monkeypatch):
     paths.run.mkdir(parents=True)
     calls = []
 
-    def fake_codex(workstation, _prompt, _model, *, search=False):
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         calls.append(workstation.name)
         if workstation.name.endswith("01"):
             raise RuntimeError("worker-01 exploded")
@@ -324,6 +510,28 @@ def test_single_article_writing_retries_a_display_format_error(tmp_path, monkeyp
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _article, detail, error = _write_one(tmp_path, article, skill, None, 1)
     assert error is None and detail["title_zh"] == "测" * 18 and len(calls) == 2
+    assert "title_zh：当前 3 个汉字；合格范围 18-34；至少增加 15 个汉字" in calls[1]
+
+
+def test_writing_retry_feedback_reports_actual_cjk_counts_and_safe_targets(tmp_path):
+    from tools.brief_pipeline import _writing_retry_feedback
+
+    output = tmp_path / "detail_briefs.jsonl"
+    write_jsonl(output, [{
+        "status": "ok", "item_id": "article_1", "title_zh": "标" * 17,
+        "quicklook_zh": "快" * 149, "keywords": ["投资与配置动向", "投资配置"],
+        "paragraphs": [{"zh": "中文正文。", "original": "English body."}],
+        "commentary_zh": ["评" * 109, "论" * 181],
+        "source": {"name": "example.com", "url": "https://example.com/story"},
+    }])
+
+    feedback = _writing_retry_feedback(output, "schema validation failed")
+
+    assert "title_zh：当前 17 个汉字；合格范围 18-34；至少增加 1 个汉字" in feedback
+    assert "quicklook_zh：当前 149 个汉字；合格范围 150-230；至少增加 1 个汉字" in feedback
+    assert "commentary_zh[0]：当前 109 个汉字；合格范围 110-180；至少增加 1 个汉字" in feedback
+    assert "commentary_zh[1]：当前 181 个汉字；合格范围 110-180；至少减少 1 个汉字" in feedback
+    assert "安全目标：标题 22-30、快览 170-210、两段评论各 125-165 个汉字。" in feedback
 
 
 def test_detail_brief_accepts_variable_keyword_count(tmp_path):
@@ -359,7 +567,7 @@ def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
     (skills / "event-structure-format.md").write_text("fixed structure contract", encoding="utf-8")
     (skills / "slate-dedupe-format.md").write_text("fixed dedupe contract", encoding="utf-8")
 
-    def fake_codex(workstation, _prompt, _model, *, search=False):
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         if search:
             calls["search"] += 1
             write_jsonl(workstation / "discovery_urls.jsonl", [{"url": source, "title": "Story", "search_run": workstation.name}])
@@ -446,7 +654,7 @@ def test_structure_retries_item_id_mismatch_then_succeeds(tmp_path, monkeypatch)
     root.mkdir()
     calls = {"n": 0}
 
-    def fake_codex(workstation, prompt, model, *, search=False):
+    def fake_codex(workstation, prompt, model, *, search=False, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             write_jsonl(workstation / "event_structures.jsonl", [{

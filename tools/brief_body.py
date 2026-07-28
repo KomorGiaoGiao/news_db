@@ -17,6 +17,10 @@ META_PUBLISHED = re.compile(
     r'<meta\b[^>]*(?:property|name)=["\'](?:article:published_time|datePublished|datepublished)["\'][^>]*content=["\'](?P<date>\d{4}-\d{2}-\d{2})',
     re.I,
 )
+META_PUBDATE = re.compile(
+    r'<meta\b[^>]*name=["\']PubDate["\'][^>]*content=["\'](?P<date>\d{4}-\d{2}-\d{2})(?:[T\s][^"\']*)?',
+    re.I,
+)
 TIME_PUBLISHED = re.compile(
     r'<time\b[^>]*datetime=["\'](?P<date>\d{4}-\d{2}-\d{2})(?:[T\s][^"\']*)?["\'][^>]*>',
     re.I,
@@ -104,6 +108,7 @@ def _assessment(status: str, reason: str, text: str, page_html: str) -> BodyAsse
     for pattern, evidence_type in (
         (DATE_PUBLISHED, "json_ld_datePublished"),
         (META_PUBLISHED, "meta_article_published_time"),
+        (META_PUBDATE, "meta_pubdate"),
         (TIME_PUBLISHED, "article_time_datetime"),
     ):
         match = pattern.search(html)

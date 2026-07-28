@@ -31,6 +31,20 @@ WRITING_WORKERS = 10
 STRUCTURE_WORKERS = 10
 FETCH_WORKERS = 8
 DISCOVERY_ROUNDS = 1
+DISCOVERY_WORKSTATIONS = (
+    """中国大陆：政策、监管与司法。优先发现影响家族财富、家族企业、超高净值人群或跨境财富结构的中国大陆正式政策、监管执法和司法动态。重点检索财政部、国家税务总局、人民银行、金融监管总局、证监会、外汇局、民政部、法院及地方金融管理部门；可用域名包括 mof.gov.cn、chinatax.gov.cn、pbc.gov.cn、nfsa.gov.cn、csrc.gov.cn、safe.gov.cn。必须覆盖的中文概念包括：离岸信托、家族信托、个人所得税、税务居民、跨境资产、实际控制人、境外实体、财富传承、慈善信托、监管公告。官方材料不足时，可补充当日律所、税所、金融机构对同类政策的专业解读，但仍只返回真实文章 URL。""",
+    """中国大陆：家族财富与商业生态。专注中国大陆的家族企业、家族办公室、信托、私人银行、财富管理、传承治理、慈善基金会及其专业服务生态；搜索中文报道、机构公告和当日专业解读，不要只搜索标题中含“家族办公室”的文章。重点概念包括：家族财富、家族企业、私人财富、财富管理、家族治理、传承、受益所有人、信托、慈善、跨境配置。""",
+    """香港、新加坡及亚洲跨境。覆盖香港、新加坡、日本及其他亚洲财富中心的家办设立、迁移、监管、信托税务、家族企业、投资和专业服务动态；特别关注与中国内地之间的跨境财富安排。""",
+    """北美。覆盖美国、加拿大的家办、家族企业、投资配置、继承与诉讼、税务和监管动态；使用英文公开新闻、官方机构及专业服务来源。""",
+    """欧洲、英国与瑞士。覆盖英国、瑞士、欧盟及欧洲其他司法辖区的家办、财富结构、税务、信托、投资、传承、监管与区域生态动态。""",
+    """中东、阿联酋及新兴财富中心。覆盖阿联酋、沙特及其他中东和新兴财富中心的家办政策、落地、投资、财富管理、监管与生态变化。""",
+    """全球补漏。搜索前六个工位可能遗漏的当天全球重大家办、家族企业、慈善、机构人事、交易、研究报告或跨区域事件；优先选择具有明确家办或家族财富关系的原始报道。""",
+)
+DEFAULT_SEARCH_WORKERS = len(DISCOVERY_WORKSTATIONS)
+DISCOVERY_MIN_URLS = 30
+DISCOVERY_MAX_URLS = 40
+DISCOVERY_MAX_ATTEMPTS = 2
+DISCOVERY_CODEX_TIMEOUT_SECONDS = 600
 MAX_ATTEMPTS = 3
 CODEX_TIMEOUT_SECONDS = 300
 
@@ -67,7 +81,7 @@ class Paths:
 
 def run(
     date: str, *, workspace: str | Path = ".", model: str | None = None, fresh: bool = False,
-    search_workers: int = 20, search_rounds: int = DISCOVERY_ROUNDS,
+    search_workers: int = DEFAULT_SEARCH_WORKERS, search_rounds: int = DISCOVERY_ROUNDS,
 ) -> dict[str, Any]:
     Date.fromisoformat(date)
     paths = Paths(Path(workspace).resolve(), date)
@@ -238,21 +252,66 @@ def _run_discovery(paths: Paths, model: str | None, workers: int, rounds: int = 
 def _discovery_worker(
     paths: Paths, date: str, model: str | None, round_number: int, worker_number: int, workers: int, rounds: int,
 ) -> list[dict[str, Any]]:
+    """One search workstation; harvest partial URLs even when codex times out or exits non-zero."""
     run_label = f"round-{round_number}-worker-{worker_number:02d}"
+    responsibility = _discovery_responsibility(worker_number)
     workstation = paths.run / "discovery_workstations" / run_label
     shutil.rmtree(workstation, ignore_errors=True)
     workstation.mkdir(parents=True)
-    (workstation / "discovery_urls.jsonl").touch()
+    urls_path = workstation / "discovery_urls.jsonl"
+    urls_path.touch()
+    error: Exception | None = None
     try:
-        _codex(
-            workstation,
-            _discovery_prompt(date) + f"\n你是第 {round_number}/{rounds} 轮的独立搜索工位 {worker_number}/{workers}。你必须至少提供 10 条、最多 20 条彼此不同的真实 URL；不足 10 条不得结束。search_run 必须逐字写为 {run_label}，不得自行改名或拆分。只写 discovery_urls.jsonl；每行字段只能是 url、title、search_run。",
-            model,
-            search=True,
-        )
-        return list(read_jsonl(workstation / "discovery_urls.jsonl"))
+        try:
+            _codex(
+                workstation,
+                _discovery_prompt(date)
+                + (
+                    f"\n你是第 {round_number}/{rounds} 轮的独立搜索工位 {worker_number}/{workers}。"
+                    f"\n本工位固定职责：{responsibility}"
+                    f"你必须至少提供 {DISCOVERY_MIN_URLS} 条、最多 {DISCOVERY_MAX_URLS} 条彼此不同的真实 URL；"
+                    f"不足 {DISCOVERY_MIN_URLS} 条不得结束。"
+                    f"search_run 必须逐字写为 {run_label}，不得自行改名或拆分。"
+                    "只写 discovery_urls.jsonl；每行字段只能是 url、title、search_run。"
+                    "边搜边落盘：每确认一条 URL 就立刻追加一行，不要等凑齐后再写，避免超时丢结果。"
+                ),
+                model,
+                search=True,
+                max_attempts=DISCOVERY_MAX_ATTEMPTS,
+                timeout_seconds=DISCOVERY_CODEX_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - harvest whatever was already written
+            error = exc
+        rows = list(read_jsonl(urls_path))
+        if rows:
+            if error is not None:
+                append_jsonl(paths.run / "discovery_failures.jsonl", [{
+                    "search_run": run_label,
+                    "round": round_number,
+                    "worker": worker_number,
+                    "partial_harvest": True,
+                    "harvested": len(rows),
+                    "error": f"{type(error).__name__}: {error}",
+                }])
+                _log(
+                    f"[foi] discovery partial harvest {run_label}: "
+                    f"{len(rows)} urls kept after {type(error).__name__}"
+                )
+            return rows
+        if error is not None:
+            raise error
+        return []
     finally:
         shutil.rmtree(workstation, ignore_errors=True)
+
+
+def _discovery_responsibility(worker_number: int) -> str:
+    """Return the fixed remit for one discovery workstation.
+
+    Custom worker counts remain supported: the first seven have distinct regional
+    remits, while any additional workers take the global-supplement remit.
+    """
+    return DISCOVERY_WORKSTATIONS[min(worker_number - 1, len(DISCOVERY_WORKSTATIONS) - 1)]
 
 
 def _run_fetch(paths: Paths) -> None:
@@ -388,16 +447,17 @@ def _review_one(
     """Review one cached page in isolation so partial model output is contained."""
     workstation = root / f"item-{index:03d}"
     workstation.mkdir()
+    html_cache = root.parent / "raw_html" / f"{stable_id('html', source['url'])}.html"
+    page_html = html_cache.read_text(encoding="utf-8") if html_cache.exists() else ""
     # Re-derive visible dates from cached text so date-parser fixes apply to
     # prior fetches without spending another network request.
-    assessment = assess_body(str(source["raw_text"]))
+    assessment = assess_body(str(source["raw_text"]), page_html)
     task = dict(source)
+    task["date_published"] = assessment.date_published or source.get("date_published")
     task["visible_date_text"] = assessment.visible_date_text or source.get("visible_date_text")
     task["date_evidence_type"] = assessment.date_evidence_type or source.get("date_evidence_type")
     task["item_id"] = stable_id("article", source["canonical_url"])
     write_jsonl(workstation / "article_bodies.jsonl", [task])
-    html_cache = root.parent / "raw_html" / f"{stable_id('html', source['url'])}.html"
-    page_html = html_cache.read_text(encoding="utf-8") if html_cache.exists() else ""
     if page_html:
         (workstation / "page.html").write_text(page_html, encoding="utf-8")
     task["page_html"] = page_html
@@ -438,25 +498,25 @@ def _has_target_date(source: dict[str, Any], target_date: str, model_evidence: s
     """A review can pass only when the fetched page itself exposes the date."""
     if source.get("date_published") == target_date:
         return True
-    visible = " ".join((str(source.get("visible_date_text") or ""), model_evidence))
+    if model_evidence:
+        page_html = str(source.get("page_html") or "")
+        local_text = f"{page_html}\n{source.get('raw_text') or ''}"
+        if _evidence_has_target_date(model_evidence, target_date):
+            return model_evidence in local_text
+    return _evidence_has_target_date(str(source.get("visible_date_text") or ""), target_date)
+
+
+def _evidence_has_target_date(evidence: str, target_date: str) -> bool:
+    """Recognize English, ISO, and Chinese display forms for one target date."""
     target = Date.fromisoformat(target_date)
     month = target.strftime("%B")
     abbreviated_month = target.strftime("%b").rstrip(".")
-    visible_matches = bool(
-        re.search(rf"\b(?:{month}|{abbreviated_month}\.?)\s+0?{target.day},?\s*{target.year}\b", visible, re.I)
-        or re.search(rf"\b0?{target.day}\s+(?:{month}|{abbreviated_month}\.?)\s+{target.year}\b", visible, re.I)
+    return bool(
+        re.search(rf"\b(?:{month}|{abbreviated_month}\.?)\s+0?{target.day},?\s*{target.year}\b", evidence, re.I)
+        or re.search(rf"\b0?{target.day}\s+(?:{month}|{abbreviated_month}\.?)\s+{target.year}\b", evidence, re.I)
+        or re.search(rf"\b{target.year}-0?{target.month}-0?{target.day}\b", evidence)
+        or re.search(rf"{target.year}年0?{target.month}月0?{target.day}日", evidence)
     )
-    if not visible_matches:
-        return False
-    evidence_mentions_target = bool(
-        re.search(rf"\b(?:{month}|{abbreviated_month}\.?)\s+0?{target.day},?\s*{target.year}\b", model_evidence, re.I)
-        or re.search(rf"\b0?{target.day}\s+(?:{month}|{abbreviated_month}\.?)\s+{target.year}\b", model_evidence, re.I)
-    )
-    if evidence_mentions_target:
-        # A model-supplied HTML date must be a literal excerpt of this page.
-        page_html = str(source.get("page_html") or "")
-        return model_evidence in page_html or model_evidence in str(source.get("raw_text") or "")
-    return True
 
 
 def _run_writing(paths: Paths, model: str | None) -> None:
@@ -656,8 +716,9 @@ def _write_one(
     attempts_path = root.parent / "writing_attempts.jsonl"
     write_jsonl(workstation / "reviewed_articles.jsonl", [article])
     shutil.copyfile(skill, workstation / "single-brief-format.md")
+    chinese_original_mode = _is_chinese_source(article["raw_text"])
     try:
-        prompt = _writing_prompt()
+        prompt = _writing_prompt(bilingual=not chinese_original_mode)
         for format_attempt in range(1, MAX_ATTEMPTS + 1):
             write_jsonl(workstation / "detail_briefs.jsonl", [])
             _codex(workstation, prompt, model)
@@ -669,10 +730,11 @@ def _write_one(
                     "attempt": format_attempt, "result": "format_error", "error": str(exc),
                 }])
                 prompt = (
-                    _writing_prompt()
+                    _writing_prompt(bilingual=not chinese_original_mode)
                     + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
                     + f"具体错误：{exc}。"
-                    + "若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或 original 摘录，必须重写 paragraphs（按自然段或完整意群切开，original 仍须是 raw_text 连续摘录并跳过非正文）。"
+                    + _writing_retry_feedback(workstation / "detail_briefs.jsonl", str(exc))
+                    + ("若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或原文摘录，必须按完整意群重写中文原文段落；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或 original 摘录，必须重写 paragraphs（按自然段或完整意群切开，original 仍须是 raw_text 连续摘录并跳过非正文）。")
                 )
                 continue
             if set(details) != {article["item_id"]}:
@@ -685,7 +747,13 @@ def _write_one(
             if detail["keywords"][0] != article["category"]:
                 append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "hard_error", "error": "detail brief changed category keyword"}])
                 return article, None, "detail brief changed category keyword"
+            if _is_chinese_original_detail(detail) != chinese_original_mode:
+                expected = "all original=null and zh copied from raw_text" if chinese_original_mode else "all original blocks present"
+                append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "format_error", "error": f"writing language mode mismatch; expected {expected}"}])
+                prompt = _writing_prompt(bilingual=not chinese_original_mode) + "\n上一版语言模式错误。必须严格按本次指定的原文模式重写 paragraphs。"
+                continue
             _validate_original_sequence(detail, article["raw_text"], article["item_id"])
+            _validate_chinese_original_sequence(detail, article["raw_text"], article["item_id"])
             try:
                 _validate_paragraph_split(detail, article["raw_text"], article["item_id"])
             except ContractError as exc:
@@ -694,10 +762,11 @@ def _write_one(
                     "attempt": format_attempt, "result": "format_error", "error": str(exc),
                 }])
                 prompt = (
-                    _writing_prompt()
+                    _writing_prompt(bilingual=not chinese_original_mode)
                     + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
                     + f"具体错误：{exc}。"
-                    + "若错误涉及 paragraphs 切分，必须把正文拆成多组中英对照段落；original 仍须是 raw_text 中按顺序的连续摘录，并跳过导航/广告/推荐/订阅等非正文。"
+                    + _writing_retry_feedback(workstation / "detail_briefs.jsonl", str(exc))
+                    + ("若错误涉及 paragraphs 切分，必须把中文原文按完整意群拆成多组；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "若错误涉及 paragraphs 切分，必须把正文拆成多组中英对照段落；original 仍须是 raw_text 中按顺序的连续摘录，并跳过导航/广告/推荐/订阅等非正文。")
                 )
                 continue
             append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "ok"}])
@@ -709,33 +778,116 @@ def _write_one(
         shutil.rmtree(workstation, ignore_errors=True)
 
 
-def _writing_prompt() -> str:
+def _is_chinese_source(raw_text: str) -> bool:
+    """Treat a body as Chinese when CJK characters clearly dominate its letters."""
+    cjk = _cjk_len(raw_text)
+    latin = sum(1 for char in raw_text if char.isascii() and char.isalpha())
+    return cjk > 0 and cjk >= latin
+
+
+def _is_chinese_original_detail(detail: dict[str, Any]) -> bool:
+    return bool(detail.get("paragraphs")) and all(paragraph.get("original") is None for paragraph in detail["paragraphs"])
+
+
+def _writing_prompt(*, bilingual: bool = True) -> str:
     """A compact executable contract; the long skill remains the source spec."""
     return """完整读取 single-brief-format.md，再读取 reviewed_articles.jsonl 中唯一一条文章。你不搜索、不拒绝文章、不解释过程；即使页面像活动页，也必须根据已给 raw_text 生成合格详情。
 
 只写 detail_briefs.jsonl，且只能写一行合法 JSON。顶层字段必须且只能是：status、item_id、title_zh、quicklook_zh、keywords、paragraphs、commentary_zh、source。禁止输出 Markdown、代码围栏、reason、decision、额外字段或第二行。
 
-硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切成多组中英对照，禁止把整篇正文压成只有一组 {zh, original}；即使 raw_text 没有空行，也要按句子/意群切开。长文硬门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；任一 original 不得接近整篇正文长度。导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs。每个 original 必须是 raw_text 中按出现顺序的连续原文摘录；zh 是同段完整中文翻译；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url。
+硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切分，长文门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url。
 
 以下只是字段形状示例，内容必须换成当前文章事实与原文：
-{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论，解释该事项对具体决策、服务能力或风险判断的直接含义，且只能基于正文事实作谨慎分析，不重复快览。","这里是110至180个汉字的第二段家办评论，指出正文未披露但决定实际影响的一个具体观察边界，不编造事实、不作投资建议，也不使用绝对判断。"],"source":{"name":"example.com","url":"https://example.com/story"}}
+{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论：先限定家办视角，给出功能判断，点出谁会用以及正文关键机制或数字，不重复快览。","这里是110至180个汉字的第二段家办评论：用正文其他事实坐实判断，或并读同篇线索后收成结构观点；不写仍需观察式备忘，不编造事实，不作投资建议。"],"source":{"name":"example.com","url":"https://example.com/story"}}
 
-现在只生成当前文章的一行 JSON 到 detail_briefs.jsonl。"""
+现在只生成当前文章的一行 JSON 到 detail_briefs.jsonl。""" + ("\n\n本篇为英文原文：每个 paragraphs.original 必须为 raw_text 中逐字连续的英文摘录；zh 是对应完整中文翻译。" if bilingual else "\n\n本篇为中文原文：不翻译、不改写。每个 paragraphs.zh 必须为 raw_text 中逐字连续的中文原文摘录；每个 paragraphs.original 必须为 JSON null。")
 
 
 def _validate_original_sequence(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
-    """English blocks must be unchanged, ordered excerpts of the approved body."""
+    """English blocks must be unchanged, ordered excerpts; Chinese bodies use null originals."""
     cursor = 0
     for paragraph in detail["paragraphs"]:
         original = paragraph["original"]
+        if original is None:
+            continue
         position = raw_text.find(original, cursor)
         if position < 0:
             raise ContractError(f"detail brief original is not an approved body excerpt: {item_id}")
         cursor = position + len(original)
 
 
+def _validate_chinese_original_sequence(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
+    """Chinese original blocks must be unchanged, ordered excerpts of the approved body."""
+    if not _is_chinese_original_detail(detail):
+        return
+    cursor = 0
+    for paragraph in detail["paragraphs"]:
+        original = paragraph["zh"]
+        position = raw_text.find(original, cursor)
+        if position < 0:
+            raise ContractError(f"detail brief Chinese original is not an approved body excerpt: {item_id}")
+        cursor = position + len(original)
+
+
+def _rewrite_chinese_detail_as_original(article: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
+    """Switch a previously validated Chinese brief from translation to original-text mode."""
+    if _is_chinese_original_detail(detail):
+        _validate_chinese_original_sequence(detail, article["raw_text"], article["item_id"])
+        _validate_paragraph_split(detail, article["raw_text"], article["item_id"])
+        return detail
+    rewritten = {**detail, "paragraphs": []}
+    for paragraph in detail["paragraphs"]:
+        original = paragraph.get("original")
+        if not isinstance(original, str) or not original:
+            raise ContractError(f"Chinese original rewrite requires validated original paragraphs: {article['item_id']}")
+        rewritten["paragraphs"].append({"zh": original, "original": None})
+    _validate_chinese_original_sequence(rewritten, article["raw_text"], article["item_id"])
+    _validate_paragraph_split(rewritten, article["raw_text"], article["item_id"])
+    return rewritten
+
+
 def _cjk_len(text: str) -> int:
     return sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+
+
+def _writing_retry_feedback(detail_path: Path, error: str) -> str:
+    """Add program-calculated CJK counts to a format-retry prompt when available."""
+    try:
+        rows = list(read_jsonl(detail_path))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return "\n量化自检不可用：先按硬格式逐项自查后再输出。"
+    if len(rows) != 1:
+        return "\n量化自检不可用：当前输出必须恰好一行 JSON。"
+
+    row = rows[0]
+    fields = [field for field in ("title_zh", "quicklook_zh", "commentary_zh") if field in error]
+    if not fields:
+        fields = ["title_zh", "quicklook_zh", "commentary_zh"]
+    lines = ["\n量化自检（程序只计算汉字；请按此修改，不要自行估算）："]
+
+    def add_count(label: str, value: object, low: int, high: int) -> None:
+        count = _cjk_len(value) if isinstance(value, str) else 0
+        if count < low:
+            delta = f"至少增加 {low - count} 个汉字"
+        elif count > high:
+            delta = f"至少减少 {count - high} 个汉字"
+        else:
+            delta = "当前字数合格，无需改动"
+        lines.append(f"- {label}：当前 {count} 个汉字；合格范围 {low}-{high}；{delta}。")
+
+    if "title_zh" in fields:
+        add_count("title_zh", row.get("title_zh"), 18, 34)
+    if "quicklook_zh" in fields:
+        add_count("quicklook_zh", row.get("quicklook_zh"), 150, 230)
+    if "commentary_zh" in fields:
+        comments = row.get("commentary_zh")
+        if not isinstance(comments, list):
+            lines.append("- commentary_zh：当前不是两段字符串；必须输出恰好两段评论。")
+        else:
+            for index, comment in enumerate(comments):
+                add_count(f"commentary_zh[{index}]", comment, 110, 180)
+    lines.append("安全目标：标题 22-30、快览 170-210、两段评论各 125-165 个汉字。")
+    return "\n".join(lines) + "\n"
 
 
 def _validate_paragraph_split(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
@@ -752,13 +904,14 @@ def _validate_paragraph_split(detail: dict[str, Any], raw_text: str, item_id: st
 
     raw = (raw_text or "").strip()
     raw_len = len(raw)
+    chinese_original_mode = all(p.get("original") is None for p in paragraphs)
     originals = [str(p.get("original") or "") for p in paragraphs]
     zhs = [str(p.get("zh") or "") for p in paragraphs]
     n = len(paragraphs)
     max_original = max((len(o) for o in originals), default=0)
     max_zh_cjk = max((_cjk_len(z) for z in zhs), default=0)
 
-    # Truly short notes may stay one bilingual pair.
+    # Truly short notes may stay one paragraph.
     if n == 1 and raw_len < 500 and max_original < 400 and max_zh_cjk < 180:
         return
 
@@ -773,19 +926,19 @@ def _validate_paragraph_split(detail: dict[str, Any], raw_text: str, item_id: st
         min_paras = 1
     if n < min_paras:
         raise ContractError(
-            "detail brief under-split bilingual paragraphs "
+            "detail brief under-split paragraphs "
             f"(got {n}, need >={min_paras}; raw_text={raw_len} chars): {item_id}"
         )
 
     # Even with multiple pairs, forbid one mega original that is most of the body.
-    if raw_len >= 600 and max_original >= max(800, int(raw_len * 0.7)):
+    if not chinese_original_mode and raw_len >= 600 and max_original >= max(800, int(raw_len * 0.7)):
         raise ContractError(
             "detail brief has an oversized original block that must be split further "
             f"(max_original={max_original}, raw_text={raw_len}): {item_id}"
         )
     if max_zh_cjk >= 350 and n < 3 and raw_len >= 800:
         raise ContractError(
-            "detail brief Chinese side is still too chunky; split into more bilingual pairs "
+            "detail brief Chinese side is still too chunky; split into more paragraphs "
             f"(max_zh_cjk={max_zh_cjk}, paragraphs={n}): {item_id}"
         )
 
@@ -845,17 +998,18 @@ def rewrite_details(
     rewritten: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, str]] = []
     with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="foi-rewrite") as executor:
-        futures = {
-            executor.submit(
-                _write_one,
-                workstation,
-                reviewed[item_id],
-                skill,
-                model,
-                index,
-            ): item_id
-            for index, item_id in enumerate(targets, start=1)
-        }
+        futures = {}
+        for index, item_id in enumerate(targets, start=1):
+            article = reviewed[item_id]
+            if _is_chinese_source(article["raw_text"]):
+                try:
+                    rewritten[item_id] = _rewrite_chinese_detail_as_original(article, details[item_id])
+                    _log(f"[foi] rewrite Chinese original ok {item_id} paragraphs={len(rewritten[item_id]['paragraphs'])}")
+                except ContractError as exc:
+                    failures.append({"item_id": item_id, "reason": str(exc)})
+                    append_jsonl(rejected_path, [{"item_id": item_id, "source_url": article["source_url"], "reason": str(exc)}])
+                continue
+            futures[executor.submit(_write_one, workstation, article, skill, model, index)] = item_id
         for future in as_completed(futures):
             item_id = futures[future]
             article, detail, error = future.result()
@@ -896,31 +1050,45 @@ def rewrite_details(
     return result
 
 
-def _codex(workstation: Path, prompt: str, model: str | None, *, search: bool = False) -> None:
+def _codex(
+    workstation: Path,
+    prompt: str,
+    model: str | None,
+    *,
+    search: bool = False,
+    max_attempts: int | None = None,
+    timeout_seconds: int | None = None,
+) -> None:
     command = ["codex"]
     if search:
         # Codex CLI v0.141 exposes web search on the top-level command, not
-        # under ``codex exec``.  Keep it before the subcommand for both local
-        # smoke tests and the twenty independent discovery workstations.
+        # under ``codex exec``.  Keep it before the subcommand for local smoke
+        # tests and independent discovery workstations.
         command.append("--search")
     command.extend(["exec", "--ephemeral", "--cd", str(workstation), "--sandbox", "workspace-write", "--skip-git-repo-check"])
     if model:
         command.extend(["--model", model])
     command.append(prompt)
+    attempts = MAX_ATTEMPTS if max_attempts is None else max_attempts
+    timeout = CODEX_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    if attempts < 1:
+        raise ValueError("max_attempts must be positive")
+    if timeout < 1:
+        raise ValueError("timeout_seconds must be positive")
     failures = []
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         try:
             result = subprocess.run(
-                command, text=True, capture_output=True, timeout=CODEX_TIMEOUT_SECONDS, check=False,
+                command, text=True, capture_output=True, timeout=timeout, check=False,
                 start_new_session=True,
             )
         except subprocess.TimeoutExpired:
-            failures.append(f"attempt {attempt}/{MAX_ATTEMPTS}: timed out after {CODEX_TIMEOUT_SECONDS}s")
+            failures.append(f"attempt {attempt}/{attempts}: timed out after {timeout}s")
             continue
         if result.returncode == 0:
             return
-        failures.append(f"attempt {attempt}/{MAX_ATTEMPTS}: {result.stderr[-1000:]}")
-    raise RuntimeError(f"codex {workstation.name} failed after {MAX_ATTEMPTS} attempts: {' | '.join(failures)}")
+        failures.append(f"attempt {attempt}/{attempts}: {result.stderr[-1000:]}")
+    raise RuntimeError(f"codex {workstation.name} failed after {attempts} attempts: {' | '.join(failures)}")
 
 
 def _load_state(paths: Paths) -> dict[str, Any]:

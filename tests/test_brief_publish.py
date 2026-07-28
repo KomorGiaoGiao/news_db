@@ -2,6 +2,7 @@ import json
 
 from tools.brief_publish import GALLERY_FIELDS, _record_id_from_response, canonical_source_url, ensure_daily_detail_folder, ensure_daily_gallery_view, publish
 from tools.common.jsonl import write_jsonl
+from tools.sync_feishu_detail_docs import _load_detail_briefs, render_single_brief_xml
 
 
 def _detail(item_id: str, url: str) -> dict:
@@ -82,6 +83,21 @@ def test_family_wealth_report_slug_is_reduced_to_stable_id_url():
 def test_markdown_url_from_feishu_is_normalized_before_matching():
     value = "[https://example.com/story](https://example.com/story)"
     assert canonical_source_url(value) == "https://example.com/story"
+
+
+def test_chinese_source_renders_original_only_without_bilingual_blockquote(tmp_path):
+    path = tmp_path / "detail_briefs.jsonl"
+    row = _detail("article_cn", "https://example.com/cn")
+    row["paragraphs"] = [{"zh": "这是一段中文原文。", "original": None}]
+    write_jsonl(path, [row])
+
+    brief = _load_detail_briefs(path)["article_cn"]
+    xml = render_single_brief_xml(brief, fallback_title="备用标题")
+
+    assert "<h2>📖 原文全文</h2>" in xml
+    assert "中英对照" not in xml
+    assert "<blockquote>" not in xml
+    assert "这是一段中文原文。" in xml
 
 
 def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
@@ -252,6 +268,15 @@ def test_entity_name_normalization_dedupes_legal_suffix_variants():
     from tools.brief_structure import normalize_entity_name
     assert normalize_entity_name("Blue Origin Inc.") == normalize_entity_name("blue origin")
     assert normalize_entity_name("Demo AI, LLC") == normalize_entity_name("Demo AI")
+
+
+def test_entity_name_normalization_keeps_names_made_only_of_legal_tokens():
+    from tools.brief_structure import normalize_entity_name
+    # Real firm name composed of legal-form tokens must not collapse to empty.
+    assert normalize_entity_name("Partners Group") == "partners"
+    assert normalize_entity_name("Partners Group AG") == "partners"
+    assert normalize_entity_name("  Partners Group  ") == normalize_entity_name("Partners Group")
+    assert normalize_entity_name("Group") == "group"
 
 
 def test_publish_reuses_existing_entity_by_normalized_name(tmp_path, monkeypatch):
