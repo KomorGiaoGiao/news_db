@@ -6,6 +6,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from tools.brief_cover import USER_AGENT, original_metadata_cover
@@ -63,13 +64,25 @@ def build_slate(run_dir: str | Path) -> dict[str, Any]:
     return {"date": date, "items": items}
 
 
+def _http_url(url: str) -> str:
+    """Percent-encode non-ASCII path/query so urlopen can issue the request."""
+    parts = urlsplit(url)
+    return urlunsplit((
+        parts.scheme,
+        parts.netloc.encode("idna").decode("ascii") if parts.netloc else parts.netloc,
+        quote(parts.path, safe="/%:@"),
+        quote(parts.query, safe="=&%:@/?+,"),
+        parts.fragment,
+    ))
+
+
 def fingerprint_cover(source_url: str, *, timeout: int = 20) -> dict[str, str | None]:
     """Probe original social-card image and content hash when downloadable."""
     asset = original_metadata_cover(source_url, timeout=timeout)
     if asset is None:
         return {"cover_status": "no_metadata", "cover_image_url": None, "cover_content_md5": None}
     try:
-        request = Request(asset.image_url, headers={"User-Agent": USER_AGENT})
+        request = Request(_http_url(asset.image_url), headers={"User-Agent": USER_AGENT})
         with urlopen(request, timeout=timeout) as response:
             data = response.read()
             content_type = response.headers.get_content_type()
@@ -84,7 +97,7 @@ def fingerprint_cover(source_url: str, *, timeout: int = 20) -> dict[str, str | 
             "cover_image_url": asset.image_url,
             "cover_content_md5": hashlib.md5(data).hexdigest(),
         }
-    except OSError:
+    except (OSError, UnicodeError, ValueError):
         return {
             "cover_status": "metadata_unusable",
             "cover_image_url": asset.image_url,

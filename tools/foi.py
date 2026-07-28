@@ -84,7 +84,7 @@ def main() -> int:
         if name == "run":
             command.add_argument("--model")
             command.add_argument("--fresh", action="store_true")
-            command.add_argument("--search-workers", type=int, default=20)
+            command.add_argument("--search-workers", type=int, default=7)
             command.add_argument("--search-rounds", type=int, default=1, help="Independent discovery search rounds")
             command.add_argument(
                 "--pid-file",

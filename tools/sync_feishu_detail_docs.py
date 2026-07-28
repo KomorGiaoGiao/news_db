@@ -44,7 +44,7 @@ class ParagraphModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     zh: str = Field(min_length=1)
-    original: str = Field(min_length=1)
+    original: str | None = None
 
 
 class DetailBriefModel(BaseModel):
@@ -82,6 +82,9 @@ class DetailBriefModel(BaseModel):
 
     @model_validator(mode="after")
     def keyword_rules(self) -> "DetailBriefModel":
+        original_modes = {paragraph.original is None for paragraph in self.paragraphs}
+        if len(original_modes) != 1:
+            raise ValueError("paragraph originals must be either all null or all non-null")
         if len(set(self.keywords)) != len(self.keywords):
             raise ValueError("keywords must be unique")
         if self.keywords[0] not in _CATEGORIES:
@@ -102,10 +105,13 @@ def render_single_brief_xml(brief: dict[str, Any], *, fallback_title: str) -> st
         f"<p>{escape(brief['quicklook_zh'])}</p>",
         "</callout>",
         "<p><b>关键词：</b>" + " ✦ ".join(f"<code>{escape(keyword)}</code>" for keyword in keywords) + "</p>",
-        "<h2>📖 原文全文（中英对照）</h2>",
+        "<h2>📖 原文全文（中英对照）</h2>" if any(paragraph["original"] is not None for paragraph in brief["paragraphs"])
+        else "<h2>📖 原文全文</h2>",
     ]
     for paragraph in brief["paragraphs"]:
-        blocks.extend([f"<p>{escape(paragraph['zh'])}</p>", f"<blockquote><p>{escape(paragraph['original'])}</p></blockquote>"])
+        blocks.append(f"<p>{escape(paragraph['zh'])}</p>")
+        if paragraph["original"] is not None:
+            blocks.append(f"<blockquote><p>{escape(paragraph['original'])}</p></blockquote>")
     blocks.extend([
         "<hr/>",
         "<h2>💡 家办评论</h2>",
