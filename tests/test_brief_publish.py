@@ -377,3 +377,53 @@ def test_record_id_from_response_accepts_record_id_list():
     assert _record_id_from_response(legacy) == "rec_legacy"
     assert _record_id_from_response(modern) == "rec_modern"
     assert _record_id_from_response(top) == "rec_top"
+
+
+def test_cover_backfill_records_cover_asset_without_treating_dataclass_as_mapping(tmp_path, monkeypatch):
+    from tools.brief_cover import CoverAsset
+    from tools.brief_cover_backfill import backfill_daily_covers
+
+    monkeypatch.setenv("FOI_BASE_TOKEN", "base")
+    monkeypatch.setenv("FOI_EVENT_TABLE_ID", "events")
+    monkeypatch.setattr("tools.brief_cover_backfill.ensure_monthly_news_table", lambda *args, **kwargs: {"table_id": "news", "name": "资讯-26-07"})
+    monkeypatch.setattr("tools.brief_cover_backfill.resolve_cover_field_id", lambda *args, **kwargs: "cover")
+    monkeypatch.setattr("tools.brief_cover_backfill._lark", lambda args: {"data": {"data": [{"record_id": "rec1", "fields": {"标题": "文章", "分类": "投资与配置动向", "原文URL": "https://example.com", "涉及地区": [], "封面": []}}]}} if args[:2] == ["base", "+record-list"] else {"ok": True})
+    image = tmp_path / "image.jpg"
+    image.write_bytes(b"x" * 1_000)
+    asset = CoverAsset("wikimedia_commons", "https://example.com/image.jpg", "File:Office.jpg")
+    monkeypatch.setattr("tools.brief_cover_backfill.download_resolved_cover", lambda *args, **kwargs: (asset, image))
+
+    result = backfill_daily_covers("2026-07-21", workspace=tmp_path)
+
+    assert result[0]["status"] == "uploaded"
+    assert result[0]["strategy"] == "wikimedia_commons"
+
+
+def test_commons_search_requests_a_daily_scale_candidate_pool(monkeypatch):
+    from tools import brief_cover
+
+    requested = []
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return b'{"query": {"pages": {}}}'
+
+    def fake_urlopen(request, timeout):
+        requested.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(brief_cover, "urlopen", fake_urlopen)
+    assert brief_cover._commons_search("office interior") == []
+    assert "gsrlimit=50" in requested[0]
+
+
+def test_cover_backfill_decodes_feishu_select_list_to_the_real_category():
+    from tools.brief_cover_backfill import _decode_rows
+
+    rows = _decode_rows(
+        [["文章", ["慈善、基金会与影响力"], "https://example.com", [], []]],
+        ["标题", "分类", "原文URL", "涉及地区", "封面"], ["rec1"], cover_field_id="封面",
+    )
+
+    assert rows[0]["category"] == "慈善、基金会与影响力"

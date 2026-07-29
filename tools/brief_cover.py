@@ -43,6 +43,10 @@ CATEGORY_QUERIES: dict[str, tuple[str, ...]] = {
     "区域迁移与生态变化": ("financial district skyline", "city skyline"),
     "其他家办相关资讯": ("financial district skyline", "office interior"),
 }
+# A category query may legitimately return no landscape editorial image on a
+# given day.  These fixed neutral concepts are the final deterministic fallback
+# (not model-selected and not article-specific) for gallery cards.
+NEUTRAL_FALLBACK_QUERIES = ("financial district skyline", "office interior", "business conference room")
 REJECT_TITLE = re.compile(r"\b(logo|icon|flag|map|diagram|chart|graph|coat of arms|portrait|headshot)\b", re.I)
 
 
@@ -94,6 +98,7 @@ def commons_cover(
     # A region only narrows skyline-like location imagery; no free-form article terms.
     if category == "区域迁移与生态变化" and region_tags:
         queries = tuple(f"{region} skyline" for region in region_tags[:1]) + queries
+    queries = tuple(dict.fromkeys([*queries, *NEUTRAL_FALLBACK_QUERIES]))
     for query in queries:
         candidates = _commons_search(query)
         for item in candidates:
@@ -176,7 +181,10 @@ def download_cover(asset: CoverAsset, target: Path) -> Path:
 
 def _commons_search(query: str) -> list[dict]:
     params = {
-        "action": "query", "generator": "search", "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": "12",
+        # A daily gallery may need dozens of distinct fallback images in the
+        # same category.  Twelve candidates exhaust immediately once prior
+        # Commons titles are excluded, causing false "no cover" failures.
+        "action": "query", "generator": "search", "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": "50",
         "prop": "imageinfo", "iiprop": "url|size|extmetadata", "iiurlwidth": "1600", "format": "json", "origin": "*",
     }
     request = Request(f"{COMMONS_API}?{urlencode(params)}", headers={"User-Agent": USER_AGENT})

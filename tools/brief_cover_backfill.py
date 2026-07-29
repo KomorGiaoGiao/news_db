@@ -16,6 +16,13 @@ from tools.brief_publish import (
 from tools.common.jsonl import write_jsonl
 
 
+def _select_text(value: Any) -> str:
+    """Decode Base select cells without turning ``['分类']`` into a fake name."""
+    if isinstance(value, list):
+        return str(value[0] or "") if value else ""
+    return str(value or "")
+
+
 def backfill_daily_covers(daily_date: str, *, workspace: str | Path = ".") -> list[dict[str, Any]]:
     """Fill only blank cover cells for exactly one publication date."""
     base_token = _env("FOI_BASE_TOKEN")
@@ -57,14 +64,15 @@ def backfill_daily_covers(daily_date: str, *, workspace: str | Path = ".") -> li
                 "--record-id", record["record_id"], "--field-id", cover_field_id,
                 "--file", os.path.relpath(image, Path.cwd()),
             ])
-            if asset.get("strategy") == "wikimedia_commons" and asset.get("title"):
-                used_commons_titles.add(str(asset["title"]))
+            cover = asset.ledger()
+            if cover.get("strategy") == "wikimedia_commons" and cover.get("title"):
+                used_commons_titles.add(str(cover["title"]))
             ledger.append({
                 "record_id": record["record_id"],
                 "title": record["title"],
                 "status": "uploaded",
-                "strategy": asset.get("strategy"),
-                "cover": asset,
+                "strategy": cover.get("strategy"),
+                "cover": cover,
                 "news_table_id": table_id,
                 "news_table_name": news_table["name"],
             })
@@ -95,7 +103,7 @@ def _decode_rows(
             record = {
                 "record_id": str(record_ids[index] if index < len(record_ids) else ""),
                 "title": str(fields.get("标题") or fields.get("fldvJ6Nbod") or ""),
-                "category": str(fields.get("分类") or fields.get("fldDJJFNVc") or ""),
+                "category": _select_text(fields.get("分类") or fields.get("fldDJJFNVc")),
                 "url": str(fields.get("原文URL") or fields.get("fldr8sT8NY") or ""),
                 "regions": fields.get("涉及地区") or fields.get("fldPHHBPsx") or [],
                 "cover": fields.get(GALLERY_COVER_FIELD) or fields.get(cover_field_id),
@@ -105,7 +113,7 @@ def _decode_rows(
             record = {
                 "record_id": str(row.get("record_id") or row.get("_record_id") or ""),
                 "title": str(fields.get("标题") or ""),
-                "category": str(fields.get("分类") or ""),
+                "category": _select_text(fields.get("分类")),
                 "url": str(fields.get("原文URL") or ""),
                 "regions": fields.get("涉及地区") or [],
                 "cover": fields.get(GALLERY_COVER_FIELD) or fields.get(cover_field_id),
