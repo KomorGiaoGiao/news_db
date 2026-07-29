@@ -75,6 +75,20 @@ def _env(monkeypatch):
     monkeypatch.setenv("FOI_DETAIL_PARENT_TOKEN", "parent")
 
 
+def _month_and_index_tables():
+    return {"data": {"tables": [
+        {"id": "table", "name": "资讯-26-07"},
+        {"id": "global-index", "name": "资讯索引"},
+    ]}}
+
+
+def _month_table_fields():
+    return {"data": {"fields": [{"name": name, "id": name} for name in (
+        "标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL",
+        "发布日期", "封面", "内容形态", "严格日期已核", "是否敏感", "可统计事件",
+    )]}}
+
+
 def test_family_wealth_report_slug_is_reduced_to_stable_id_url():
     url = "https://www.familywealthreport.com/article.php/Deals%3F-Thing?id=208185"
     assert canonical_source_url(url) == "https://www.familywealthreport.com/article.php?id=208185"
@@ -111,6 +125,10 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
 
     def fake_lark(args):
         calls.append(args)
+        if args[0:2] == ["base", "+table-list"]:
+            return _month_and_index_tables()
+        if args[0:2] == ["base", "+field-list"]:
+            return _month_table_fields()
         if args[0:2] == ["wiki", "+node-get"]:
             return {"data": {"node": {"space_id": "space-1", "node_token": "parent"}}}
         if args[0:2] == ["wiki", "+node-list"]:
@@ -145,7 +163,8 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     assert stats == {
         "items": 1, "created_docs": 1, "updated_docs": 0, "created_rows": 1, "updated_rows": 0,
         "created_entities": 2, "reused_entities": 0, "created_events": 1, "updated_events": 0,
-        "gallery_view_id": "view-1", "gallery_view_name": "2026.7.8 快览",
+        "gallery_view_id": "view-1", "gallery_view_name": "7/8",
+        "news_table_id": "table", "news_table_name": "资讯-26-07", "news_table_created": False,
         "date_folder_title": "2026.07.08", "date_folder_node_token": "date-folder", "date_folder_created": True,
     }
     doc_create = next(args for args in calls if args[:2] == ["docs", "+create"])
@@ -156,6 +175,8 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     payload = json.loads(base_upsert[base_upsert.index("--json") + 1])
     assert payload["详情文档"] == "https://feishu/docx/a"
     assert payload["原文URL"] == url
+    global_upsert = next(args for args in calls if args[:2] == ["base", "+record-upsert"] and args[args.index("--table-id") + 1] == "global-index")
+    assert json.loads(global_upsert[global_upsert.index("--json") + 1])["原月表记录ID"] == "news1"
     filter_call = next(args for args in calls if args[:2] == ["base", "+view-set-filter"])
     assert json.loads(filter_call[filter_call.index("--json") + 1]) == {
         "logic": "and", "conditions": [["发布日期", "==", "ExactDate(2026-07-08)"]],
@@ -175,6 +196,10 @@ def test_publish_never_replaces_an_existing_cover(tmp_path, monkeypatch):
 
     def fake_lark(args):
         calls.append(args)
+        if args[:2] == ["base", "+table-list"]:
+            return _month_and_index_tables()
+        if args[:2] == ["base", "+field-list"]:
+            return _month_table_fields()
         if args[:2] == ["wiki", "+node-get"]:
             return {"data": {"node": {"space_id": "space-1", "node_token": "parent"}}}
         if args[:2] == ["wiki", "+node-list"]:
@@ -222,7 +247,7 @@ def test_daily_gallery_reuses_existing_gallery_view(monkeypatch):
 
     monkeypatch.setattr("tools.brief_publish._lark", fake_lark)
     result = ensure_daily_gallery_view("base", "table", "2026-07-08")
-    assert result == {"view_id": "old-view", "name": "2026.7.8 快览"}
+    assert result == {"view_id": "old-view", "name": "7/8"}
     assert not any(args[:2] == ["base", "+view-create"] for args in calls)
 
 
@@ -231,6 +256,11 @@ def test_daily_detail_folder_reuses_existing_date_node(monkeypatch):
 
     def fake_lark(args):
         calls.append(args)
+        if args[:2] == ["base", "+table-list"]:
+            return {"data": {"tables": [
+                {"id": "table", "name": "资讯-26-07"},
+                {"id": "global-index", "name": "资讯索引"},
+            ]}}
         if args[:2] == ["wiki", "+node-get"]:
             return {"data": {"node": {"space_id": "space-1"}}}
         if args[:2] == ["wiki", "+node-list"]:
@@ -248,6 +278,10 @@ def test_daily_detail_folder_creates_missing_date_node(monkeypatch):
 
     def fake_lark(args):
         calls.append(args)
+        if args[:2] == ["base", "+table-list"]:
+            return _month_and_index_tables()
+        if args[:2] == ["base", "+field-list"]:
+            return _month_table_fields()
         if args[:2] == ["wiki", "+node-get"]:
             return {"data": {"node": {"space_id": "space-1"}}}
         if args[:2] == ["wiki", "+node-list"]:
@@ -289,6 +323,10 @@ def test_publish_reuses_existing_entity_by_normalized_name(tmp_path, monkeypatch
 
     def fake_lark(args):
         calls.append(args)
+        if args[:2] == ["base", "+table-list"]:
+            return _month_and_index_tables()
+        if args[:2] == ["base", "+field-list"]:
+            return _month_table_fields()
         if args[:2] == ["wiki", "+node-get"]:
             return {"data": {"node": {"space_id": "space-1"}}}
         if args[:2] == ["wiki", "+node-list"]:

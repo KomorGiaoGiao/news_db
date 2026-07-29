@@ -11,8 +11,9 @@ from typing import Any
 
 from tools.brief_cover import download_resolved_cover
 from tools.brief_dedupe import load_cover_actions, load_keep_ids
-from tools.brief_structure import normalize_entity_name, structure_event_key
+from tools.brief_structure import event_fingerprint, event_is_safe_to_auto_merge, normalize_entity_name, structure_event_key
 from tools.common.jsonl import read_jsonl, write_jsonl
+from tools.global_event_index import canonical_article_key, event_index_key, merge_link_ids
 from tools.sync_feishu_detail_docs import _load_detail_briefs, render_single_brief_xml
 
 
@@ -20,6 +21,8 @@ GALLERY_FIELDS = ["标题", "分类", "主题标签", "涉及地区", "要点", 
 GALLERY_COVER_FIELD = "封面"
 # Legacy hard-coded July cover field id; prefer resolve_cover_field_id().
 GALLERY_COVER_FIELD_ID = "fldkYkm543"
+GLOBAL_ARTICLE_INDEX_TABLE_NAME = "资讯索引"
+GLOBAL_EVENT_SOURCE_FIELD = "全局来源资讯"
 NEWS_TABLE_NAME_RE = re.compile(r"^资讯-(\d{2})-(\d{2})$")
 REQUIRED_NEWS_FIELDS = {
     "标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL",
@@ -28,12 +31,8 @@ REQUIRED_NEWS_FIELDS = {
 
 
 def canonical_source_url(url: str) -> str:
-    """Avoid Feishu decoding a question mark embedded in FWR title slugs."""
-    markdown = re.fullmatch(r"\[[^]]*\]\((https?://[^)]+)\)", url.strip())
-    url = markdown.group(1) if markdown else url.strip()
-    if "familywealthreport.com/article.php/" in url and "?id=" in url:
-        return "https://www.familywealthreport.com/article.php?id=" + url.split("?id=", 1)[1]
-    return url
+    """Return the one shared URL identity used by month tables and the index."""
+    return canonical_article_key(url)
 
 
 def publish(
@@ -96,6 +95,8 @@ def publish(
     news_table = ensure_monthly_news_table(base_token, daily_date, event_table_id=event_table_id)
     table_id = str(news_table["table_id"])
     cover_field_id = resolve_cover_field_id(base_token, table_id)
+    global_index_table_id = resolve_global_article_index_table(base_token)
+    global_articles = _load_global_article_index(base_token, global_index_table_id)
     date_folder = ensure_daily_detail_folder(database_node_token, daily_date)
     prior = {row["item_id"]: row for row in _read_optional(run_path / "published.jsonl")}
     remote = _remote_by_source_url(base_token, table_id, cover_field_id=cover_field_id)
@@ -162,6 +163,12 @@ def publish(
             "record_id": saved_id,
             "has_cover": bool(remote.get(canonical_source_url(article["source_url"]), {}).get("has_cover")),
         }
+        global_article_id = _sync_global_article(
+            base_token=base_token, table_id=global_index_table_id, indexed=global_articles,
+            source_url=detail["source"]["url"], title=detail["title_zh"], published_at=payload["发布日期"],
+            source_name=detail["source"]["name"], detail_doc=doc_url,
+            monthly_table_name=str(news_table["name"]), monthly_record_id=saved_id,
+        )
         cover = _ensure_cover(
             run_path, item_id, saved_id, detail["source"]["url"], article["category"], article["region_tags"],
             entry.get("cover"), bool(remote.get(canonical_source_url(article["source_url"]), {}).get("has_cover")),
@@ -177,6 +184,7 @@ def publish(
             event_table_id=event_table_id,
             news_table_id=table_id,
             news_record_id=saved_id,
+            global_article_id=global_article_id,
             structure=structures[item_id],
             entity_index=entity_index,
             event_index=event_index,
@@ -449,6 +457,7 @@ def _publish_structure_rows(
     event_table_id: str,
     news_table_id: str,
     news_record_id: str,
+    global_article_id: str,
     structure: dict[str, Any],
     entity_index: dict[str, dict[str, Any]],
     event_index: dict[str, dict[str, Any]],
@@ -480,6 +489,7 @@ def _publish_structure_rows(
             base_token=base_token,
             event_table_id=event_table_id,
             news_record_id=news_record_id,
+            global_article_id=global_article_id,
             event=event,
             core_ids=core_ids,
             object_ids=object_ids,
@@ -584,13 +594,17 @@ def _upsert_event(
     base_token: str,
     event_table_id: str,
     news_record_id: str,
+    global_article_id: str,
     event: dict[str, Any],
     core_ids: list[str],
     object_ids: list[str],
     event_index: dict[str, dict[str, Any]],
     link_news_on_event: bool = True,
 ) -> tuple[str, bool]:
-    key = structure_event_key(news_record_id, event["event_name"])
+    legacy_key = structure_event_key(news_record_id, event["event_name"])
+    global_key = None
+    if event_is_safe_to_auto_merge(event, object_entity_ids=object_ids):
+        global_key = event_index_key(event_fingerprint(event, core_entity_ids=core_ids, object_entity_ids=object_ids))
     payload: dict[str, Any] = {
         "事件名称": event["event_name"],
         "事件类型": event["event_type"],
@@ -601,6 +615,7 @@ def _upsert_event(
     # monthly news table is not that linked target, otherwise Feishu rejects the id.
     if link_news_on_event:
         payload["关联资讯"] = [{"id": news_record_id}]
+    payload[GLOBAL_EVENT_SOURCE_FIELD] = [{"id": global_article_id}]
     if event.get("event_region"):
         payload["事件地区"] = event["event_region"]
     if event.get("theme_tags"):
@@ -631,7 +646,19 @@ def _upsert_event(
         payload["核心主体"] = [{"id": rid} for rid in core_ids]
     if object_ids:
         payload["对象主体"] = [{"id": rid} for rid in object_ids]
-    existing = event_index.get(key)
+    existing = event_index.get(global_key) if global_key else None
+    existing = existing or event_index.get(legacy_key)
+    if existing and link_news_on_event:
+        # Keep the legacy monthly-table reverse links intact.  ``关联资讯`` is
+        # still the 7 月月表 field, while cross-month provenance belongs only in
+        # ``全局来源资讯``; replacing this list would silently detach old rows.
+        payload["关联资讯"] = [{"id": value} for value in merge_link_ids(
+            list(existing.get("news_record_ids") or []), [news_record_id],
+        )]
+    if existing and existing.get("global_article_ids"):
+        payload[GLOBAL_EVENT_SOURCE_FIELD] = [{"id": value} for value in merge_link_ids(
+            list(existing["global_article_ids"]), [global_article_id],
+        )]
     args = [
         "base", "+record-upsert", "--as", "user",
         "--base-token", base_token, "--table-id", event_table_id,
@@ -640,12 +667,29 @@ def _upsert_event(
     if existing:
         args.extend(["--record-id", existing["record_id"]])
         _lark(args)
+        # The same run can contain more than one article about an event. Keep
+        # the in-memory index current as well, otherwise the next upsert would
+        # overwrite the source added by this one.
+        existing["global_article_ids"] = merge_link_ids(
+            list(existing.get("global_article_ids") or []), [global_article_id],
+        )
+        if link_news_on_event:
+            existing["news_record_ids"] = merge_link_ids(
+                list(existing.get("news_record_ids") or []), [news_record_id],
+            )
         return existing["record_id"], False
     response = _lark(args)
     record_id = _record_id_from_response(response)
     if not record_id:
         raise RuntimeError(f"Feishu did not return event record id for {event['event_name']}")
-    event_index[key] = {"record_id": record_id, "event_name": event["event_name"], "news_record_id": news_record_id}
+    stored = {
+        "record_id": record_id, "event_name": event["event_name"],
+        "news_record_id": news_record_id, "news_record_ids": [news_record_id],
+        "global_article_ids": [global_article_id],
+    }
+    event_index[legacy_key] = stored
+    if global_key:
+        event_index[global_key] = stored
     return record_id, True
 
 
@@ -700,6 +744,9 @@ def _load_event_index(base_token: str, table_id: str) -> dict[str, dict[str, Any
     indexed: dict[str, dict[str, Any]] = {}
     for fields, record_id in _iter_base_rows(base_token, table_id):
         event_name = str(fields.get("事件名称") or fields.get("fldGiDIHR0") or "")
+        core_ids = _link_ids(fields.get("核心主体"))
+        object_ids = _link_ids(fields.get("对象主体"))
+        global_article_ids = _link_ids(fields.get(GLOBAL_EVENT_SOURCE_FIELD))
         linked = fields.get("关联资讯") or fields.get("fldNYdwDPL") or []
         news_ids = []
         if isinstance(linked, list):
@@ -712,8 +759,102 @@ def _load_event_index(base_token: str, table_id: str) -> dict[str, dict[str, Any
             if not event_name or not news_id:
                 continue
             key = structure_event_key(news_id, event_name)
-            indexed[key] = {"record_id": record_id, "event_name": event_name, "news_record_id": news_id}
+            indexed[key] = {
+                "record_id": record_id, "event_name": event_name, "news_record_id": news_id,
+                "news_record_ids": news_ids,
+                "global_article_ids": global_article_ids,
+            }
+        legacy_event = _event_from_base_fields(fields)
+        if record_id and core_ids and event_is_safe_to_auto_merge(legacy_event, object_entity_ids=object_ids):
+            global_key = event_index_key(event_fingerprint(legacy_event, core_entity_ids=core_ids, object_entity_ids=object_ids))
+            candidate = {
+                "record_id": record_id, "event_name": event_name,
+                "news_record_ids": news_ids,
+                "global_article_ids": global_article_ids,
+            }
+            current = indexed.get(global_key)
+            # Historical safe-merge groups deliberately keep the record with
+            # the richest attached provenance (then the stable lowest ID).
+            # Do not let Base pagination order choose a legacy duplicate.
+            if (
+                current is None
+                or len(candidate["global_article_ids"]) > len(current.get("global_article_ids") or [])
+                or (
+                    len(candidate["global_article_ids"]) == len(current.get("global_article_ids") or [])
+                    and candidate["record_id"] < str(current.get("record_id") or "")
+                )
+            ):
+                indexed[global_key] = candidate
     return indexed
+
+
+def _link_ids(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, dict) and item.get("id"):
+            out.append(str(item["id"]))
+        elif isinstance(item, str) and item:
+            out.append(item)
+    return list(dict.fromkeys(out))
+
+
+def _select_text(value: Any) -> str:
+    return str(value[0] or "") if isinstance(value, list) and value else str(value or "")
+
+
+def _event_from_base_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "event_name": str(fields.get("事件名称") or ""),
+        "event_type": _select_text(fields.get("事件类型")),
+        "event_date": str(fields.get("事件日期") or "")[:10],
+        "action_tags": [str(item) for item in (fields.get("动作标签") or []) if isinstance(item, str)],
+        "round": _select_text(fields.get("轮次")),
+        "amount_original": fields.get("原始金额") if isinstance(fields.get("原始金额"), (int, float)) else None,
+        "currency": _select_text(fields.get("原始币种")),
+        "amount_type": _select_text(fields.get("金额类型")),
+    }
+
+
+def resolve_global_article_index_table(base_token: str) -> str:
+    matches = [row for row in _list_base_tables(base_token) if str(row.get("name") or "") == GLOBAL_ARTICLE_INDEX_TABLE_NAME]
+    if len(matches) != 1:
+        raise RuntimeError(f"expected exactly one {GLOBAL_ARTICLE_INDEX_TABLE_NAME!r} table, found {len(matches)}")
+    table_id = str(matches[0].get("id") or matches[0].get("table_id") or "")
+    if not table_id:
+        raise RuntimeError(f"{GLOBAL_ARTICLE_INDEX_TABLE_NAME!r} is missing a table id")
+    return table_id
+
+
+def _load_global_article_index(base_token: str, table_id: str) -> dict[str, str]:
+    indexed = {}
+    for fields, record_id in _iter_base_rows(base_token, table_id):
+        source_url = canonical_article_key(str(fields.get("原文URL") or ""))
+        if source_url and record_id:
+            indexed[source_url] = record_id
+    return indexed
+
+
+def _sync_global_article(
+    *, base_token: str, table_id: str, indexed: dict[str, str], source_url: str, title: str,
+    published_at: str, source_name: str, detail_doc: str, monthly_table_name: str, monthly_record_id: str,
+) -> str:
+    key = canonical_article_key(source_url)
+    payload = {
+        "标题": title, "发布日期": published_at, "来源名称": source_name, "原文URL": key,
+        "详情文档": detail_doc, "原月表名": monthly_table_name, "原月表记录ID": monthly_record_id,
+    }
+    record_id = indexed.get(key)
+    args = ["base", "+record-upsert", "--as", "user", "--base-token", base_token, "--table-id", table_id, "--json", json.dumps(payload, ensure_ascii=False)]
+    if record_id:
+        args.extend(["--record-id", record_id])
+    response = _lark(args)
+    record_id = record_id or _record_id_from_response(response)
+    if not record_id:
+        raise RuntimeError(f"Feishu did not return a global article index id for {key}")
+    indexed[key] = record_id
+    return record_id
 
 
 def _iter_base_rows(base_token: str, table_id: str):
