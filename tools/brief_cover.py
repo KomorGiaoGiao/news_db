@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from http.client import IncompleteRead
 from dataclasses import asdict, dataclass
 from html import unescape
 from pathlib import Path
@@ -19,6 +21,13 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "FamilyOfficeIntel/1.0 (daily brief cover resolver)"
 ACCEPTED_LICENSES = ("CC0", "Public domain", "CC BY", "CC BY-SA")
 SENSITIVE_CATEGORIES = frozenset({"家族纠纷与继承争议", "诉讼、监管与争议"})
+# A publisher must never wait indefinitely on a slow origin image.  The
+# per-read timeout bounds a stalled socket; the deadline bounds the entire
+# download, including a server which trickles bytes forever.
+COVER_DOWNLOAD_TIMEOUT_SECONDS = 25
+COVER_READ_TIMEOUT_SECONDS = 5
+COVER_MAX_BYTES = 15_000_000
+COVER_CHUNK_BYTES = 64 * 1024
 
 # Ordered on purpose.  Queries must not be invented per article by a model.
 CATEGORY_QUERIES: dict[str, tuple[str, ...]] = {
@@ -49,6 +58,10 @@ class CoverAsset:
 
     def ledger(self) -> dict[str, str | None]:
         return asdict(self)
+
+
+class CoverDownloadError(OSError):
+    """A cover could not be fetched within the bounded publisher budget."""
 
 
 def original_metadata_cover(url: str, *, timeout: int = 20) -> CoverAsset | None:
@@ -111,7 +124,7 @@ def download_resolved_cover(
         if original is not None:
             try:
                 return original, download_cover(original, target)
-            except (OSError, ValueError):
+            except (OSError, ValueError, IncompleteRead):
                 pass
     fallback = commons_cover(category, region_tags=region_tags, excluded_titles=excluded_titles)
     if fallback is None:
@@ -120,12 +133,39 @@ def download_resolved_cover(
 
 
 def download_cover(asset: CoverAsset, target: Path) -> Path:
-    """Download a resolved cover with a stable extension for Base attachment upload."""
+    """Download a cover with bounded socket and total-wall-clock time.
+
+    ``HTTPResponse.read()`` without an amount may block forever when an origin
+    advertises more bytes than it sends.  Read in fixed chunks so a stalled or
+    truncated image raises promptly and lets the caller try Commons instead.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     request = Request(asset.image_url, headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=60) as response:
-        data = response.read()
-        content_type = response.headers.get_content_type()
+    started_at = time.monotonic()
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        with urlopen(request, timeout=COVER_READ_TIMEOUT_SECONDS) as response:
+            content_type = response.headers.get_content_type()
+            while True:
+                if time.monotonic() - started_at >= COVER_DOWNLOAD_TIMEOUT_SECONDS:
+                    raise CoverDownloadError(
+                        f"cover download exceeded {COVER_DOWNLOAD_TIMEOUT_SECONDS}s"
+                    )
+                chunk = response.read(COVER_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > COVER_MAX_BYTES:
+                    raise CoverDownloadError(
+                        f"cover download exceeded {COVER_MAX_BYTES} byte limit"
+                    )
+                chunks.append(chunk)
+    except (OSError, ValueError, EOFError, IncompleteRead) as exc:
+        if isinstance(exc, CoverDownloadError):
+            raise
+        raise CoverDownloadError(f"cover download failed: {exc}") from exc
+    data = b"".join(chunks)
     if len(data) < 1_000 or not content_type.startswith("image/"):
         raise ValueError("cover download did not return a usable image")
     extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(content_type, ".img")

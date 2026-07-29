@@ -1,4 +1,6 @@
-from tools.brief_cover import CoverAsset, _usable, commons_cover, download_resolved_cover
+import http.client
+
+from tools.brief_cover import CoverAsset, CoverDownloadError, _usable, commons_cover, download_cover, download_resolved_cover
 from tools.brief_cover_backfill import _decode_rows
 
 
@@ -44,3 +46,42 @@ def test_bad_original_image_falls_back_to_commons(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.brief_cover.download_cover", fake_download)
     asset, path = download_resolved_cover("https://example.com/article", "传承与治理", tmp_path / "cover")
     assert asset is fallback and path.name == "cover.jpg"
+
+
+def test_truncated_original_cover_falls_back_to_commons(tmp_path, monkeypatch):
+    original = CoverAsset("original_metadata", "https://example.com/broken.jpg", "Article metadata image")
+    fallback = CoverAsset("wikimedia_commons", "https://example.com/fallback.jpg", "File:Fallback.jpg")
+    monkeypatch.setattr("tools.brief_cover.original_metadata_cover", lambda _url: original)
+    monkeypatch.setattr("tools.brief_cover.commons_cover", lambda *_args, **_kwargs: fallback)
+
+    def fake_download(asset, target):
+        if asset is original:
+            raise http.client.IncompleteRead(b"partial", 100)
+        return target.with_suffix(".jpg")
+
+    monkeypatch.setattr("tools.brief_cover.download_cover", fake_download)
+    asset, path = download_resolved_cover("https://example.com/article", "传承与治理", tmp_path / "cover")
+    assert asset is fallback and path.name == "cover.jpg"
+
+
+def test_download_cover_converts_incomplete_read_to_bounded_download_error(tmp_path, monkeypatch):
+    class BrokenResponse:
+        headers = type("Headers", (), {"get_content_type": lambda _self: "image/jpeg"})()
+
+        def read(self, _size):
+            raise http.client.IncompleteRead(b"partial", 100)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr("tools.brief_cover.urlopen", lambda *_args, **_kwargs: BrokenResponse())
+    asset = CoverAsset("original_metadata", "https://example.com/broken.jpg", "Article metadata image")
+    try:
+        download_cover(asset, tmp_path / "cover")
+    except CoverDownloadError as exc:
+        assert "cover download failed" in str(exc)
+    else:
+        raise AssertionError("expected bounded cover download failure")
