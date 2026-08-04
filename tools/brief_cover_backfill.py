@@ -10,7 +10,9 @@ from tools.brief_publish import (
     GALLERY_COVER_FIELD,
     _env,
     _lark,
+    canonical_source_url,
     ensure_monthly_news_table,
+    _monthly_used_commons_titles,
     resolve_cover_field_id,
 )
 from tools.common.jsonl import write_jsonl
@@ -45,7 +47,13 @@ def backfill_daily_covers(daily_date: str, *, workspace: str | Path = ".") -> li
         cover_field_id=cover_field_id,
     )
     ledger: list[dict[str, Any]] = []
-    used_commons_titles: set[str] = set()
+    used_commons_titles = _monthly_used_commons_titles(root, daily_date)
+    anchors_by_url = {
+        canonical_source_url(source_url): values
+        for source_url, values in _detail_anchor_queries(
+            root / "data" / "daily_brief" / daily_date / "detail_briefs.jsonl"
+        ).items()
+    }
     for record in records:
         if record["cover"]:
             ledger.append({"record_id": record["record_id"], "title": record["title"], "status": "already_has_cover"})
@@ -55,6 +63,7 @@ def backfill_daily_covers(daily_date: str, *, workspace: str | Path = ".") -> li
                 record["url"],
                 record["category"],
                 root / "data" / "daily_brief" / daily_date / "covers" / record["record_id"],
+                content_anchors=anchors_by_url.get(canonical_source_url(record["url"]), []),
                 region_tags=record["regions"],
                 excluded_titles=used_commons_titles,
             )
@@ -88,12 +97,32 @@ def backfill_daily_covers(daily_date: str, *, workspace: str | Path = ".") -> li
     return ledger
 
 
+def _detail_anchor_queries(path: Path) -> dict[str, list[str]]:
+    """Read content anchors from the local approved detail brief when available."""
+    if not path.is_file():
+        return {}
+    from tools.common.jsonl import read_jsonl
+
+    anchors: dict[str, list[str]] = {}
+    for detail in read_jsonl(path):
+        source = detail.get("source") if isinstance(detail, dict) else None
+        url = str((source or {}).get("url") or "")
+        if not url:
+            continue
+        anchors[url] = [
+            str(item.get("query") or "")
+            for item in detail.get("cover_anchors") or []
+            if isinstance(item, dict) and str(item.get("query") or "").strip()
+        ]
+    return anchors
+
+
 def _decode_rows(
     rows: list[Any],
     field_ids: list[str],
     record_ids: list[str],
     *,
-    cover_field_id: str,
+    cover_field_id: str = GALLERY_COVER_FIELD,
 ) -> list[dict[str, Any]]:
     decoded: list[dict[str, Any]] = []
     for index, row in enumerate(rows):

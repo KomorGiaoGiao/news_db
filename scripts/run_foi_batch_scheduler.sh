@@ -8,6 +8,8 @@ LOG_FILE="$LOG_DIR/scheduler.log"
 
 if [[ "$#" -eq 0 ]]; then
   echo "usage: $0 YYYY-MM-DD [YYYY-MM-DD ...]"
+  echo "       $0 YYYY-MM-DD:STAGE [YYYY-MM-DD:STAGE ...]"
+  echo "stages: writing dedupe structure publish"
   echo "env: MODEL MAX_DATES SEARCH_WORKERS SEARCH_ROUNDS MAX_RETRIES"
   exit 2
 fi
@@ -32,7 +34,13 @@ cmd=("$ROOT/.venv/bin/python" -u -m tools.daily_brief_scheduler --workspace "$RO
   --model "$MODEL" --max-dates "$MAX_DATES" --search-workers "$SEARCH_WORKERS"
   --search-rounds "$SEARCH_ROUNDS" --max-retries "$MAX_RETRIES"
   --no-output-timeout-minutes "$NO_OUTPUT_TIMEOUT_MINUTES" --detach-session)
-for date in "$@"; do cmd+=(--date "$date"); done
+for value in "$@"; do
+  if [[ "$value" == *:* ]]; then
+    cmd+=(--rerun-date "$value")
+  else
+    cmd+=(--date "$value")
+  fi
+done
 
 cd "$ROOT"
 export FOI_REVIEW_WORKERS

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import subprocess
+import uuid
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,9 @@ GALLERY_COVER_FIELD = "封面"
 GALLERY_COVER_FIELD_ID = "fldkYkm543"
 GLOBAL_ARTICLE_INDEX_TABLE_NAME = "资讯索引"
 GLOBAL_EVENT_SOURCE_FIELD = "全局来源资讯"
+GLOBAL_ARTICLE_ANALYTICS_FIELDS = frozenset({
+    "分类", "主题标签", "涉及地区", "内容形态", "严格日期已核", "是否敏感",
+})
 NEWS_TABLE_NAME_RE = re.compile(r"^资讯-(\d{2})-(\d{2})$")
 REQUIRED_NEWS_FIELDS = {
     "标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL",
@@ -103,7 +108,7 @@ def publish(
     entity_index = _load_entity_index(base_token, entity_table_id)
     event_index = _load_event_index(base_token, event_table_id)
     output = []
-    used_commons_titles = {
+    used_commons_titles = _monthly_used_commons_titles(run_path.parents[2], daily_date) | {
         str((row.get("cover") or {}).get("title") or "")
         for row in prior.values()
         if isinstance(row.get("cover"), dict) and (row.get("cover") or {}).get("strategy") == "wikimedia_commons"
@@ -168,10 +173,11 @@ def publish(
             source_url=detail["source"]["url"], title=detail["title_zh"], published_at=payload["发布日期"],
             source_name=detail["source"]["name"], detail_doc=doc_url,
             monthly_table_name=str(news_table["name"]), monthly_record_id=saved_id,
+            analytics=_global_article_analytics(article, detail),
         )
         cover = _ensure_cover(
             run_path, item_id, saved_id, detail["source"]["url"], article["category"], article["region_tags"],
-            entry.get("cover"), bool(remote.get(canonical_source_url(article["source_url"]), {}).get("has_cover")),
+            _cover_anchor_queries(detail), entry.get("cover"), bool(remote.get(canonical_source_url(article["source_url"]), {}).get("has_cover")),
             base_token, table_id, used_commons_titles,
             force_regenerate=(cover_actions.get(item_id) == "regenerate"),
             cover_field_id=cover_field_id,
@@ -203,6 +209,10 @@ def publish(
             "event_record_ids": structure_stats["event_record_ids"],
             "entity_record_ids": structure_stats["entity_record_ids"],
         })
+    _validate_published_day(
+        base_token, table_id, cover_field_id, daily_date,
+        expected_urls={canonical_source_url(row["source_url"]) for row in output},
+    )
     write_jsonl(run_path / "published.jsonl", output)
     gallery = ensure_daily_gallery_view(base_token, table_id, daily_date)
     return {
@@ -839,12 +849,15 @@ def _load_global_article_index(base_token: str, table_id: str) -> dict[str, str]
 def _sync_global_article(
     *, base_token: str, table_id: str, indexed: dict[str, str], source_url: str, title: str,
     published_at: str, source_name: str, detail_doc: str, monthly_table_name: str, monthly_record_id: str,
+    analytics: dict[str, Any] | None = None,
 ) -> str:
     key = canonical_article_key(source_url)
     payload = {
         "标题": title, "发布日期": published_at, "来源名称": source_name, "原文URL": key,
         "详情文档": detail_doc, "原月表名": monthly_table_name, "原月表记录ID": monthly_record_id,
     }
+    if analytics:
+        payload.update({name: value for name, value in analytics.items() if name in GLOBAL_ARTICLE_ANALYTICS_FIELDS})
     record_id = indexed.get(key)
     args = ["base", "+record-upsert", "--as", "user", "--base-token", base_token, "--table-id", table_id, "--json", json.dumps(payload, ensure_ascii=False)]
     if record_id:
@@ -855,6 +868,50 @@ def _sync_global_article(
         raise RuntimeError(f"Feishu did not return a global article index id for {key}")
     indexed[key] = record_id
     return record_id
+
+
+def _global_article_analytics(article: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
+    """Return the cross-month analytical dimensions for one reviewed article.
+
+    The global index is the only stable source for all-month dashboard analysis;
+    these values intentionally reuse already-published, review-approved facts
+    instead of asking a model to derive a second set of labels.
+    """
+    category = str(article.get("category") or "")
+    return {
+        "分类": category,
+        "主题标签": [str(value) for value in (detail.get("keywords") or [])[1:] if str(value)],
+        "涉及地区": _canonical_dashboard_regions(article.get("region_tags") or []),
+        "内容形态": str(article.get("content_shape") or ""),
+        "严格日期已核": bool(article.get("published_date")),
+        "是否敏感": category in {"家族纠纷与继承争议", "诉讼、监管与争议"},
+    }
+
+
+_DASHBOARD_REGION_ALIASES = {
+    "china": "中国内地", "中国": "中国内地", "中国大陆": "中国内地", "mainland china": "中国内地",
+    "hong kong": "香港", "中国香港": "香港", "singapore": "新加坡",
+    "united states": "美国", "us": "美国", "usa": "美国", "u.s.": "美国",
+    "uk": "英国", "united kingdom": "英国", "england": "英国", "london": "英国",
+    "uae": "阿联酋", "dubai": "阿联酋", "middle east": "中东", "gulf": "中东", "gcc": "中东",
+    "asean": "东南亚", "southeast asia": "东南亚", "asia pacific": "东南亚", "apac": "东南亚",
+    "north america": "美国", "western europe": "欧洲", "europe": "欧洲",
+}
+_DASHBOARD_REGIONS = frozenset({
+    "中国内地", "香港", "新加坡", "日本", "东南亚", "美国", "加拿大", "英国", "瑞士", "欧洲",
+    "中东", "阿联酋", "澳大利亚", "拉丁美洲", "全球", "跨境",
+})
+
+
+def _canonical_dashboard_regions(values: list[Any]) -> list[str]:
+    """Collapse legacy city/English aliases into the fixed dashboard region set."""
+    normalized = []
+    for value in values:
+        raw = " ".join(str(value).split()).strip()
+        mapped = _DASHBOARD_REGION_ALIASES.get(raw.casefold(), raw)
+        if mapped in _DASHBOARD_REGIONS and mapped not in normalized:
+            normalized.append(mapped)
+    return normalized
 
 
 def _iter_base_rows(base_token: str, table_id: str):
@@ -1217,7 +1274,7 @@ def _remote_by_source_url(
 
 def _ensure_cover(
     run_path: Path, item_id: str, record_id: str, source_url: str, category: str, region_tags: list[str],
-    prior_cover: Any, has_remote_cover: bool, base_token: str, table_id: str, used_commons_titles: set[str],
+    content_anchors: list[str], prior_cover: Any, has_remote_cover: bool, base_token: str, table_id: str, used_commons_titles: set[str],
     *, force_regenerate: bool = False, cover_field_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Upload a cover unless a non-forced existing cover already wins."""
@@ -1236,12 +1293,11 @@ def _ensure_cover(
         )
         if cached is not None:
             try:
-                _lark([
-                    "base", "+record-upload-attachment", "--as", "user", "--base-token", base_token,
-                    "--table-id", table_id, "--record-id", record_id,
-                    "--field-id", cover_field_id or resolve_cover_field_id(base_token, table_id),
-                    "--file", os.path.relpath(cached, Path.cwd()),
-                ])
+                _replace_cover_attachment(
+                    base_token, table_id, record_id,
+                    cover_field_id or resolve_cover_field_id(base_token, table_id), cached,
+                    existing_attachments=[],
+                )
                 return prior_cover if isinstance(prior_cover, dict) else {"strategy": "cached"}
             except RuntimeError:
                 # A stale local image must not prevent the deterministic
@@ -1250,17 +1306,180 @@ def _ensure_cover(
     try:
         asset, image = download_resolved_cover(
             source_url, category, run_path / "covers" / item_id,
-            region_tags=region_tags, excluded_titles=used_commons_titles,
+            content_anchors=content_anchors, region_tags=region_tags, excluded_titles=used_commons_titles,
             skip_original=force_regenerate,
         )
-        _lark([
-            "base", "+record-upload-attachment", "--as", "user", "--base-token", base_token, "--table-id", table_id,
-            "--record-id", record_id, "--field-id", cover_field_id or resolve_cover_field_id(base_token, table_id),
-            "--file", os.path.relpath(image, Path.cwd()),
-        ])
+        field_id = cover_field_id or resolve_cover_field_id(base_token, table_id)
+        existing = _record_cover_attachments(base_token, table_id, record_id, field_id) if force_regenerate else []
+        _replace_cover_attachment(
+            base_token, table_id, record_id, field_id, image,
+            existing_attachments=existing,
+        )
     except (OSError, ValueError, RuntimeError):
         return {"strategy": "failed"}
     return asset.ledger()
+
+
+def _replace_cover_attachment(
+    base_token: str, table_id: str, record_id: str, cover_field_id: str, image: Path,
+    *, existing_attachments: list[dict[str, Any]],
+) -> None:
+    """Upload one cover, remove superseded tokens, and prove exactly one remains."""
+    _lark([
+        "base", "+record-upload-attachment", "--as", "user", "--base-token", base_token,
+        "--table-id", table_id, "--record-id", record_id, "--field-id", cover_field_id,
+        "--file", os.path.relpath(image, Path.cwd()),
+    ])
+    visible = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
+    old_tokens = {
+        str(row.get("file_token") or "") for row in existing_attachments if isinstance(row, dict)
+    }
+    visible_tokens = {
+        str(row.get("file_token") or "") for row in visible if isinstance(row, dict)
+    }
+    removable = sorted(token for token in old_tokens & visible_tokens if token)
+    if removable:
+        _lark([
+            "base", "+record-remove-attachment", "--as", "user", "--base-token", base_token,
+            "--table-id", table_id, "--record-id", record_id, "--field-id", cover_field_id,
+            *sum((["--file-token", token] for token in removable), []), "--yes",
+        ])
+    final = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
+    if len(final) != 1:
+        raise RuntimeError(f"cover replacement left {len(final)} attachments for record {record_id}")
+
+
+def _record_cover_attachments(
+    base_token: str, table_id: str, record_id: str, cover_field_id: str,
+) -> list[dict[str, Any]]:
+    response = _lark([
+        "base", "+record-get", "--as", "user", "--base-token", base_token,
+        "--table-id", table_id, "--record-id", record_id, "--format", "json",
+    ])
+    data = response.get("data") or {}
+    rows = data.get("data") or []
+    if rows and isinstance(rows[0], list):
+        fields = dict(zip(data.get("field_id_list") or [], rows[0]))
+        value = fields.get(cover_field_id) or []
+        return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+    record = data.get("record") or ((data.get("records") or [{}])[0])
+    fields = record.get("fields") or {}
+    value = fields.get(GALLERY_COVER_FIELD) or fields.get(cover_field_id) or []
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _daily_remote_records(
+    base_token: str, table_id: str, cover_field_id: str, daily_date: str,
+) -> list[dict[str, Any]]:
+    response = _lark([
+        "base", "+record-list", "--as", "user", "--base-token", base_token,
+        "--table-id", table_id,
+        "--filter-json", '{"logic":"and","conditions":[["发布日期","==","ExactDate(' + daily_date + ')"]]}',
+        "--limit", "200", "--format", "json",
+    ])
+    data = response.get("data") or {}
+    rows = data.get("data") or data.get("records") or []
+    record_ids = data.get("record_id_list") or []
+    field_ids = data.get("field_id_list") or []
+    source_field_id = _field_id_by_name(base_token, table_id, "原文URL")
+    decoded = []
+    for index, row in enumerate(rows):
+        if isinstance(row, list):
+            fields = dict(zip(field_ids, row))
+            record_id = str(record_ids[index] if index < len(record_ids) else "")
+            source = fields.get(source_field_id) or fields.get("原文URL")
+            cover = fields.get(cover_field_id) or fields.get(GALLERY_COVER_FIELD) or []
+        else:
+            fields = row.get("fields") or {}
+            record_id = str(row.get("record_id") or row.get("_record_id") or "")
+            source = fields.get("原文URL") or fields.get(source_field_id)
+            cover = fields.get(GALLERY_COVER_FIELD) or fields.get(cover_field_id) or []
+        decoded.append({"record_id": record_id, "url": canonical_source_url(str(source or "")), "cover": cover})
+    return decoded
+
+
+def _attachment_sha256(
+    base_token: str, table_id: str, record_id: str, *, file_token: str,
+) -> str:
+    temp_root = Path("tmp") / "foi_publish_validation" / uuid.uuid4().hex
+    temp_root.mkdir(parents=True, exist_ok=False)
+    output = temp_root / "cover.bin"
+    try:
+        _lark([
+            "base", "+record-download-attachment", "--as", "user", "--base-token", base_token,
+            "--table-id", table_id, "--record-id", record_id, "--file-token", file_token,
+            "--output", str(output), "--overwrite", "--format", "json",
+        ])
+        return hashlib.sha256(output.read_bytes()).hexdigest()
+    finally:
+        if output.exists():
+            output.unlink()
+        if temp_root.exists():
+            temp_root.rmdir()
+
+
+def _validate_published_day(
+    base_token: str, table_id: str, cover_field_id: str, daily_date: str,
+    *, expected_urls: set[str],
+) -> None:
+    """Fail publish unless the live daily gallery exactly matches its canonical queue."""
+    rows = _daily_remote_records(base_token, table_id, cover_field_id, daily_date)
+    errors = []
+    actual_urls = {row["url"] for row in rows if row.get("url")}
+    unexpected = sorted(actual_urls - expected_urls)
+    missing = sorted(expected_urls - actual_urls)
+    if unexpected:
+        errors.append(f"unexpected records: {unexpected}")
+    if missing:
+        errors.append(f"missing records: {missing}")
+    hashes: dict[str, list[str]] = {}
+    for row in rows:
+        covers = [cover for cover in (row.get("cover") or []) if isinstance(cover, dict)]
+        if len(covers) != 1:
+            errors.append(f"multiple cover attachments: record={row['record_id']} count={len(covers)}")
+            continue
+        token = str(covers[0].get("file_token") or "")
+        if not token:
+            errors.append(f"missing cover token: record={row['record_id']}")
+            continue
+        digest = _attachment_sha256(base_token, table_id, row["record_id"], file_token=token)
+        hashes.setdefault(digest, []).append(row["record_id"])
+    collisions = [record_ids for record_ids in hashes.values() if len(record_ids) > 1]
+    if collisions:
+        errors.append(f"duplicate cover content: {collisions}")
+    if errors:
+        raise ValueError("daily publish validation failed: " + "; ".join(errors))
+
+
+def _cover_anchor_queries(detail: dict[str, Any]) -> list[str]:
+    """Read evidence-backed image retrieval anchors from a detail artifact."""
+    return [
+        str(anchor.get("query") or "")
+        for anchor in detail.get("cover_anchors") or []
+        if isinstance(anchor, dict) and str(anchor.get("query") or "").strip()
+    ]
+
+
+def _monthly_used_commons_titles(workspace: Path, daily_date: str) -> set[str]:
+    """Collect all locally receipted Commons titles already used in this month."""
+    month = daily_date[:7]
+    root = workspace / "data" / "daily_brief"
+    used: set[str] = set()
+    for day_dir in root.glob(f"{month}-*"):
+        for path in [day_dir / "published.jsonl", *day_dir.glob("cover_backfill*.json"), *day_dir.glob("cover_backfill*.jsonl")]:
+            if not path.is_file():
+                continue
+            try:
+                rows = read_jsonl(path) if path.suffix == ".jsonl" else json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            for row in rows:
+                cover = row.get("cover") if isinstance(row, dict) else None
+                if isinstance(cover, dict) and cover.get("strategy") == "wikimedia_commons":
+                    title = str(cover.get("title") or "").strip()
+                    if title:
+                        used.add(title)
+    return used
 
 
 def _list_views(base_token: str, table_id: str) -> list[dict[str, Any]]:

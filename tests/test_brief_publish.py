@@ -1,6 +1,11 @@
 import json
+import pytest
 
-from tools.brief_publish import GALLERY_FIELDS, _record_id_from_response, canonical_source_url, ensure_daily_detail_folder, ensure_daily_gallery_view, publish
+from tools.brief_publish import (
+    GALLERY_FIELDS, _canonical_dashboard_regions, _global_article_analytics,
+    _record_id_from_response, canonical_source_url, ensure_daily_detail_folder,
+    ensure_daily_gallery_view, publish,
+)
 from tools.common.jsonl import write_jsonl
 from tools.sync_feishu_detail_docs import _load_detail_briefs, render_single_brief_xml
 
@@ -73,6 +78,7 @@ def _env(monkeypatch):
     monkeypatch.setenv("FOI_ENTITY_TABLE_ID", "entity-table")
     monkeypatch.setenv("FOI_EVENT_TABLE_ID", "event-table")
     monkeypatch.setenv("FOI_DETAIL_PARENT_TOKEN", "parent")
+    monkeypatch.setattr("tools.brief_publish._validate_published_day", lambda *args, **kwargs: None)
 
 
 def _month_and_index_tables():
@@ -94,9 +100,40 @@ def test_family_wealth_report_slug_is_reduced_to_stable_id_url():
     assert canonical_source_url(url) == "https://www.familywealthreport.com/article.php?id=208185"
 
 
+def test_monthly_used_commons_titles_include_prior_daily_publish_and_backfill(tmp_path):
+    from tools.brief_publish import _monthly_used_commons_titles
+
+    prior = tmp_path / "data" / "daily_brief" / "2026-07-18"
+    prior.mkdir(parents=True)
+    write_jsonl(prior / "published.jsonl", [{
+        "item_id": "old", "cover": {"strategy": "wikimedia_commons", "title": "File:Old publish.jpg"},
+    }])
+    write_jsonl(prior / "cover_backfill.jsonl", [{
+        "record_id": "old-record", "cover": {"strategy": "wikimedia_commons", "title": "File:Old backfill.jpg"},
+    }])
+
+    assert _monthly_used_commons_titles(tmp_path, "2026-07-21") == {
+        "File:Old publish.jpg", "File:Old backfill.jpg",
+    }
+
+
 def test_markdown_url_from_feishu_is_normalized_before_matching():
     value = "[https://example.com/story](https://example.com/story)"
     assert canonical_source_url(value) == "https://example.com/story"
+
+
+def test_global_index_analytics_reuses_approved_labels_and_normalizes_regions():
+    article = {
+        "category": "投资与配置动向", "region_tags": ["London", "UK", "中国", "不支持地区"],
+        "content_shape": "具体事件", "published_date": "2026-07-08",
+    }
+    detail = {"keywords": ["投资与配置动向", "投资配置", "财富管理"]}
+
+    assert _global_article_analytics(article, detail) == {
+        "分类": "投资与配置动向", "主题标签": ["投资配置", "财富管理"], "涉及地区": ["英国", "中国内地"],
+        "内容形态": "具体事件", "严格日期已核": True, "是否敏感": False,
+    }
+    assert _canonical_dashboard_regions(["US", "United States", "美国"]) == ["美国"]
 
 
 def test_chinese_source_renders_original_only_without_bilingual_blockquote(tmp_path):
@@ -120,6 +157,11 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     url = "https://example.com/story"
     _seed_run(run, url)
     _env(monkeypatch)
+    validation = []
+    monkeypatch.setattr(
+        "tools.brief_publish._validate_published_day",
+        lambda *args, **kwargs: validation.append((args, kwargs)),
+    )
     calls = []
     created = {"entity": 0, "event": 0, "news": 0}
 
@@ -160,6 +202,7 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.brief_publish._lark", fake_lark)
     monkeypatch.setattr("tools.brief_publish._ensure_cover", lambda *args, **kwargs: {"strategy": "none"})
     stats = publish(run)
+    assert validation[0][1]["expected_urls"] == {url}
     assert stats == {
         "items": 1, "created_docs": 1, "updated_docs": 0, "created_rows": 1, "updated_rows": 0,
         "created_entities": 2, "reused_entities": 0, "created_events": 1, "updated_events": 0,
@@ -176,7 +219,10 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     assert payload["详情文档"] == "https://feishu/docx/a"
     assert payload["原文URL"] == url
     global_upsert = next(args for args in calls if args[:2] == ["base", "+record-upsert"] and args[args.index("--table-id") + 1] == "global-index")
-    assert json.loads(global_upsert[global_upsert.index("--json") + 1])["原月表记录ID"] == "news1"
+    global_payload = json.loads(global_upsert[global_upsert.index("--json") + 1])
+    assert global_payload["原月表记录ID"] == "news1"
+    assert global_payload["分类"] == "投资与配置动向"
+    assert global_payload["主题标签"] == ["投资配置", "财富管理"]
     filter_call = next(args for args in calls if args[:2] == ["base", "+view-set-filter"])
     assert json.loads(filter_call[filter_call.index("--json") + 1]) == {
         "logic": "and", "conditions": [["发布日期", "==", "ExactDate(2026-07-08)"]],
@@ -234,6 +280,124 @@ def test_publish_never_replaces_an_existing_cover(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.brief_publish.download_resolved_cover", fail_if_resolved)
     publish(run)
     assert not any(args[:2] == ["base", "+record-upload-attachment"] for args in calls)
+
+
+def test_ensure_cover_reuses_dedupe_cached_image_without_downloading(tmp_path, monkeypatch):
+    from tools.brief_publish import _ensure_cover
+
+    run = tmp_path / "2026-07-08"
+    cached = run / "covers" / "article_1.jpg"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"cached-cover" * 100)
+    uploads = []
+
+    monkeypatch.setattr(
+        "tools.brief_publish._replace_cover_attachment",
+        lambda *args, **kwargs: uploads.append((args, kwargs)),
+    )
+
+    def fail_if_downloaded(*args, **kwargs):
+        raise AssertionError("publish must reuse the cover cached by dedupe")
+
+    monkeypatch.setattr("tools.brief_publish.download_resolved_cover", fail_if_downloaded)
+
+    result = _ensure_cover(
+        run, "article_1", "record-1", "https://example.com/story", "投资与配置动向", [], [],
+        None, False, "base", "table", set(), cover_field_id="cover-field",
+    )
+
+    assert result == {"strategy": "cached"}
+    assert uploads and uploads[0][0][4] == cached
+    assert uploads[0][1]["existing_attachments"] == []
+
+
+def test_replace_cover_keeps_only_the_new_attachment(monkeypatch, tmp_path):
+    from tools.brief_publish import _replace_cover_attachment
+
+    calls = []
+    before = [{"file_token": "old"}]
+    after_upload = [{"file_token": "old"}, {"file_token": "new"}]
+    after_cleanup = [{"file_token": "new"}]
+    snapshots = iter([after_upload, after_cleanup])
+
+    monkeypatch.setattr(
+        "tools.brief_publish._record_cover_attachments",
+        lambda *args, **kwargs: next(snapshots),
+    )
+    monkeypatch.setattr(
+        "tools.brief_publish._lark",
+        lambda args: calls.append(args) or {"ok": True},
+    )
+    image = tmp_path / "new.jpg"
+    image.write_bytes(b"new image")
+
+    _replace_cover_attachment(
+        "base", "table", "record", "cover-field", image,
+        existing_attachments=before,
+    )
+
+    remove = next(args for args in calls if args[:2] == ["base", "+record-remove-attachment"])
+    assert remove[remove.index("--file-token") + 1] == "old"
+
+
+def test_record_cover_attachments_decodes_lark_columnar_record_get(monkeypatch):
+    from tools.brief_publish import _record_cover_attachments
+
+    monkeypatch.setattr("tools.brief_publish._lark", lambda _args: {"data": {
+        "data": [["Story", [{"file_token": "cover-token", "name": "cover.jpg"}]]],
+        "field_id_list": ["title-field", "cover-field"],
+        "record_id_list": ["record"],
+    }})
+
+    assert _record_cover_attachments("base", "table", "record", "cover-field") == [
+        {"file_token": "cover-token", "name": "cover.jpg"},
+    ]
+
+
+def test_validate_published_day_rejects_stale_records_duplicate_images_and_multiple_attachments(monkeypatch):
+    from tools.brief_publish import _validate_published_day
+
+    rows = [
+        {"record_id": "keep", "url": "https://example.com/keep", "cover": [{"file_token": "a"}]},
+        {"record_id": "duplicate", "url": "https://example.com/duplicate", "cover": [{"file_token": "b"}]},
+        {"record_id": "multi", "url": "https://example.com/multi", "cover": [{"file_token": "c"}, {"file_token": "d"}]},
+        {"record_id": "stale", "url": "https://example.com/stale", "cover": [{"file_token": "e"}]},
+    ]
+    monkeypatch.setattr("tools.brief_publish._daily_remote_records", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(
+        "tools.brief_publish._attachment_sha256",
+        lambda *args, file_token, **kwargs: {"a": "same", "b": "same", "c": "c", "d": "d", "e": "e"}[file_token],
+    )
+
+    with pytest.raises(ValueError) as exc:
+        _validate_published_day(
+            "base", "table", "cover-field", "2026-07-28",
+            expected_urls={"https://example.com/keep", "https://example.com/duplicate", "https://example.com/multi"},
+        )
+
+    message = str(exc.value)
+    assert "unexpected records" in message
+    assert "duplicate cover content" in message
+    assert "multiple cover attachments" in message
+
+
+def test_validate_published_day_accepts_exact_unique_single_cover_records(monkeypatch):
+    from tools.brief_publish import _validate_published_day
+
+    rows = [
+        {"record_id": "one", "url": "https://example.com/one", "cover": [{"file_token": "a"}]},
+        {"record_id": "two", "url": "https://example.com/two", "cover": [{"file_token": "b"}]},
+    ]
+    monkeypatch.setattr("tools.brief_publish._daily_remote_records", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(
+        "tools.brief_publish._attachment_sha256",
+        lambda *args, file_token, **kwargs: {"a": "hash-a", "b": "hash-b"}[file_token],
+    )
+
+    _validate_published_day(
+        "base", "table", "cover-field", "2026-07-28",
+        expected_urls={"https://example.com/one", "https://example.com/two"},
+    )
 
 
 def test_daily_gallery_reuses_existing_gallery_view(monkeypatch):
@@ -427,3 +591,24 @@ def test_cover_backfill_decodes_feishu_select_list_to_the_real_category():
     )
 
     assert rows[0]["category"] == "慈善、基金会与影响力"
+
+
+def test_cover_backfill_normalizes_markdown_url_before_finding_detail_anchors(monkeypatch, tmp_path):
+    from tools import brief_cover_backfill
+    from tools.brief_cover import CoverAsset
+
+    monkeypatch.setenv("FOI_BASE_TOKEN", "base")
+    monkeypatch.setenv("FOI_EVENT_TABLE_ID", "events")
+    monkeypatch.setattr(brief_cover_backfill, "ensure_monthly_news_table", lambda *args, **kwargs: {"table_id": "news", "name": "资讯-26-07"})
+    monkeypatch.setattr(brief_cover_backfill, "resolve_cover_field_id", lambda *args, **kwargs: "cover")
+    monkeypatch.setattr(brief_cover_backfill, "_monthly_used_commons_titles", lambda *args, **kwargs: set())
+    monkeypatch.setattr(brief_cover_backfill, "_detail_anchor_queries", lambda *args: {"https://example.com/story": ["Example Corporation"]})
+    monkeypatch.setattr(brief_cover_backfill, "_lark", lambda args: {"data": {"data": [{"record_id": "rec1", "fields": {"标题": "文章", "分类": "投资与配置动向", "原文URL": "[文章](https://example.com/story)", "涉及地区": [], "封面": []}}]}} if args[:2] == ["base", "+record-list"] else {"ok": True})
+    image = tmp_path / "image.jpg"
+    image.write_bytes(b"x" * 1_000)
+    calls = []
+    monkeypatch.setattr(brief_cover_backfill, "download_resolved_cover", lambda *args, **kwargs: (calls.append(kwargs) or CoverAsset("wikimedia_commons", "https://example.com/image.jpg", "File:Example.jpg"), image))
+
+    brief_cover_backfill.backfill_daily_covers("2026-07-19", workspace=tmp_path)
+
+    assert calls[0]["content_anchors"] == ["Example Corporation"]

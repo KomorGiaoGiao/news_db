@@ -27,11 +27,48 @@ def test_commons_skips_a_used_file_title(monkeypatch):
     assert commons_cover("投资与配置动向", excluded_titles={"File:Used.jpg"}).title == "File:Fresh.jpg"
 
 
+def test_commons_prefers_a_content_entity_before_category_stock_image(monkeypatch):
+    queries = []
+    entity_page = {
+        "title": "File:Example Capital headquarters.jpg",
+        "imageinfo": [{"width": 1600, "height": 1000, "thumburl": "https://example.com/entity.jpg",
+                       "extmetadata": {"LicenseShortName": {"value": "CC0"}}}],
+    }
+
+    def search(query):
+        queries.append(query)
+        return [entity_page] if query == "Example Capital" else []
+
+    monkeypatch.setattr("tools.brief_cover._commons_search", search)
+
+    asset = commons_cover("投资与配置动向", content_anchors=["Example Capital"], region_tags=["美国"])
+
+    assert asset is not None
+    assert asset.title == "File:Example Capital headquarters.jpg"
+    assert queries == ["Example Capital"]
+
+
+def test_commons_can_require_a_content_anchor_without_category_fallback(monkeypatch):
+    queries = []
+    monkeypatch.setattr("tools.brief_cover._commons_search", lambda query: queries.append(query) or [])
+
+    assert commons_cover("投资与配置动向", require_content_anchor=True) is None
+    assert queries == []
+
+
+def test_commons_required_anchor_never_falls_back_to_category_query(monkeypatch):
+    queries = []
+    monkeypatch.setattr("tools.brief_cover._commons_search", lambda query: queries.append(query) or [])
+
+    assert commons_cover("投资与配置动向", content_anchors=["Specific Institution"], require_content_anchor=True) is None
+    assert queries == ["Specific Institution"]
+
+
 def test_backfill_decodes_current_lark_columnar_records():
     fields = ["fldvJ6Nbod", "fldDJJFNVc", "fldO81wZkw", "fldPHHBPsx", "fldkYkm543", "fldr8sT8NY"]
     rows = [["标题", ["投资与配置动向"], "2026-07-08 00:00:00", ["美国"], None, "https://example.com/story"]]
     decoded = _decode_rows(rows, fields, ["rec_1"])
-    assert decoded == [{"record_id": "rec_1", "title": "标题", "category": "投资与配置动向", "date": "2026-07-08 00:00:00", "region": ["美国"], "cover": None, "url": "https://example.com/story"}]
+    assert decoded == [{"record_id": "rec_1", "title": "标题", "category": "投资与配置动向", "regions": ["美国"], "cover": None, "url": "https://example.com/story"}]
 
 
 def test_bad_original_image_falls_back_to_commons(tmp_path, monkeypatch):

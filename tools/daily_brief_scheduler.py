@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import date as Date
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any, Iterable
 
 
 STAGES = ("discovery", "fetch", "review", "writing", "dedupe", "structure", "publish")
+RERUNNABLE_STAGES = STAGES[3:]
 SYSTEM_ERROR_PATTERNS = (
     "429", "rate limit", "quota", "credit", "billing", "too many requests",
     "temporarily unavailable", "service unavailable", "connection reset",
@@ -90,11 +92,18 @@ def connect(paths: SchedulerPaths) -> sqlite3.Connection:
             last_stage_fingerprint TEXT,
             completed_at REAL,
             last_error TEXT,
+            rerun_stage TEXT,
+            rerun_token TEXT,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         )
         """
     )
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(daily_jobs)").fetchall()}
+    if "rerun_stage" not in columns:
+        conn.execute("ALTER TABLE daily_jobs ADD COLUMN rerun_stage TEXT")
+    if "rerun_token" not in columns:
+        conn.execute("ALTER TABLE daily_jobs ADD COLUMN rerun_token TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_jobs_runnable ON daily_jobs(status, available_at)")
     return conn
 
@@ -127,6 +136,88 @@ def enqueue(conn: sqlite3.Connection, dates: Iterable[str], *, model: str, searc
     return added
 
 
+def reset_dates_for_fresh_run(
+    conn: sqlite3.Connection,
+    dates: Iterable[str],
+    *,
+    model: str,
+    search_workers: int,
+    search_rounds: int,
+) -> None:
+    """Queue selected dates for one destructive-but-explicit ``foi run --fresh``.
+
+    This is the only scheduler-owned reset path.  It does not touch the run
+    directory itself: the child FOI command receives ``--fresh`` and owns the
+    deletion/recreation of that one date's artifacts.  The override is consumed
+    at first launch, so normal retry logic resumes partial durable work instead
+    of repeatedly discarding it.
+    """
+    now = _now()
+    for value in dates:
+        date = validate_date(value)
+        if conn.execute("SELECT 1 FROM daily_jobs WHERE date = ?", (date,)).fetchone() is None:
+            raise ValueError(f"cannot fresh-reset unknown queued date: {date}")
+        conn.execute(
+            """UPDATE daily_jobs
+               SET status='queued', attempts=0, available_at=0, claimed_by=NULL,
+                   child_pid=NULL, model=?, search_workers=?, search_rounds=?,
+                   started_at=NULL, last_progress_at=NULL, last_stage_fingerprint=NULL,
+                   completed_at=NULL, last_error=NULL, rerun_stage=NULL, rerun_token=NULL, updated_at=?
+               WHERE date=?""",
+            (model, search_workers, search_rounds, now, date),
+        )
+
+
+def reset_dates_for_stage_rerun(
+    conn: sqlite3.Connection,
+    requests: dict[str, str],
+    *,
+    model: str,
+    search_workers: int,
+    search_rounds: int,
+) -> dict[str, str]:
+    """Durably queue one stage-reset request per date."""
+    now = _now()
+    tokens: dict[str, str] = {}
+    for value, stage in requests.items():
+        date = validate_date(value)
+        if stage not in RERUNNABLE_STAGES:
+            raise ValueError(f"unsupported rerun stage {stage!r}")
+        row = conn.execute("SELECT status FROM daily_jobs WHERE date = ?", (date,)).fetchone()
+        if row is None:
+            raise ValueError(f"cannot rerun unknown queued date: {date}")
+        if row["status"] == "running":
+            raise ValueError(f"cannot rerun running date: {date}")
+        token = uuid.uuid4().hex
+        conn.execute(
+            """UPDATE daily_jobs
+               SET status='queued', attempts=0, available_at=0, claimed_by=NULL,
+                   child_pid=NULL, model=?, search_workers=?, search_rounds=?,
+                   started_at=NULL, last_progress_at=NULL, last_stage_fingerprint=NULL,
+                   completed_at=NULL, last_error=NULL, rerun_stage=?, rerun_token=?, updated_at=?
+               WHERE date=?""",
+            (model, search_workers, search_rounds, stage, token, now, date),
+        )
+        tokens[date] = token
+    return tokens
+
+
+def parse_stage_rerun_requests(values: Iterable[str]) -> dict[str, str]:
+    requests: dict[str, str] = {}
+    for value in values:
+        date, separator, stage = value.partition(":")
+        if not separator or not date or not stage:
+            raise ValueError(f"invalid --rerun-date {value!r}; expected YYYY-MM-DD:STAGE")
+        validate_date(date)
+        if stage not in RERUNNABLE_STAGES:
+            allowed = ", ".join(RERUNNABLE_STAGES)
+            raise ValueError(f"unsupported rerun stage {stage!r}; choose one of: {allowed}")
+        if date in requests and requests[date] != stage:
+            raise ValueError(f"conflicting rerun stages for {date}")
+        requests[date] = stage
+    return requests
+
+
 def _state_fingerprint(root: Path, date: str) -> tuple[bool, str]:
     path = root / "data" / "daily_brief" / date / "state.json"
     if not path.exists():
@@ -138,6 +229,20 @@ def _state_fingerprint(root: Path, date: str) -> tuple[bool, str]:
         return all(stages.get(stage) is True for stage in STAGES), fingerprint or "none"
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"invalid:{type(exc).__name__}"
+
+
+def _rerun_token_applied(root: Path, date: str, token: str | None) -> bool:
+    if not token:
+        return True
+    path = root / "data" / "daily_brief" / date / "state.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return any(
+        isinstance(row, dict) and str(row.get("request_token") or "") == token
+        for row in state.get("rerun_history") or []
+    )
 
 
 def _pid_live(pid: int | None) -> bool:
@@ -196,7 +301,8 @@ def recover_stale_jobs(conn: sqlite3.Connection, paths: SchedulerPaths) -> None:
     now = _now()
     for row in conn.execute("SELECT * FROM daily_jobs WHERE status='running'").fetchall():
         complete, fingerprint = _state_fingerprint(paths.root, row["date"])
-        if complete:
+        rerun_applied = _rerun_token_applied(paths.root, row["date"], row["rerun_token"])
+        if complete and rerun_applied:
             conn.execute(
                 "UPDATE daily_jobs SET status='completed', completed_at=?, updated_at=?, last_stage_fingerprint=? WHERE date=?",
                 (now, now, fingerprint, row["date"]),
@@ -221,7 +327,8 @@ def reclaim_orphaned_live_jobs(conn: sqlite3.Connection, paths: SchedulerPaths) 
             continue
         _terminate_orphan_pid(child_pid, row["date"])
         complete, fingerprint = _state_fingerprint(paths.root, row["date"])
-        if complete:
+        rerun_applied = _rerun_token_applied(paths.root, row["date"], row["rerun_token"])
+        if complete and rerun_applied:
             mark_completed(conn, row["date"], fingerprint)
             _log(f"[orphan-complete] date={row['date']}")
         else:
@@ -312,7 +419,8 @@ def mark_completed(conn: sqlite3.Connection, date: str, fingerprint: str) -> Non
     now = _now()
     conn.execute(
         """UPDATE daily_jobs SET status='completed', child_pid=NULL, completed_at=?, updated_at=?,
-           last_progress_at=?, last_stage_fingerprint=?, last_error=NULL WHERE date=?""",
+           last_progress_at=?, last_stage_fingerprint=?, last_error=NULL,
+           rerun_stage=NULL, rerun_token=NULL WHERE date=?""",
         (now, now, now, fingerprint, date),
     )
 
@@ -356,6 +464,8 @@ class RunningJob:
     last_log_change_at: float = field(default_factory=_now)
     last_fingerprint: str = "missing"
     last_artifact_signature: str = ""
+    rerun_stage: str | None = None
+    rerun_token: str | None = None
 
 
 def start_job(conn: sqlite3.Connection, paths: SchedulerPaths, job: dict[str, Any], args: argparse.Namespace) -> RunningJob:
@@ -370,8 +480,21 @@ def start_job(conn: sqlite3.Connection, paths: SchedulerPaths, job: dict[str, An
         "--search-workers", str(job.get("search_workers") or args.search_workers),
         "--search-rounds", str(job.get("search_rounds") or args.search_rounds),
     ]
+    fresh_dates = getattr(args, "fresh_dates", set())
+    use_fresh = date in fresh_dates
+    if use_fresh:
+        command.append("--fresh")
+    rerun_stage = str(job.get("rerun_stage") or "") or None
+    rerun_token = str(job.get("rerun_token") or "") or None
+    if rerun_stage:
+        command.extend(["--rerun-stage", rerun_stage, "--rerun-token", rerun_token or ""])
     if args.dry_run:
-        dry_state = json.dumps({"date": date, "stages": {stage: True for stage in STAGES}})
+        dry_state_payload: dict[str, Any] = {
+            "date": date, "stages": {stage: True for stage in STAGES},
+        }
+        if rerun_token:
+            dry_state_payload["rerun_history"] = [{"request_token": rerun_token, "stage": rerun_stage}]
+        dry_state = json.dumps(dry_state_payload)
         state_path = paths.root / "data" / "daily_brief" / date / "state.json"
         command = [
             sys.executable, "-c",
@@ -384,11 +507,14 @@ def start_job(conn: sqlite3.Connection, paths: SchedulerPaths, job: dict[str, An
         command, cwd=str(paths.root), stdout=log_file, stderr=subprocess.STDOUT,
         text=True, start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(paths.root)},
     )
+    if use_fresh:
+        fresh_dates.discard(date)
     conn.execute("UPDATE daily_jobs SET child_pid=?, log_path=?, updated_at=? WHERE date=?", (process.pid, str(log_path), _now(), date))
     complete, fingerprint = _state_fingerprint(paths.root, date)
     return RunningJob(
         date=date, process=process, log_file=log_file, log_path=log_path,
         last_fingerprint=fingerprint, last_artifact_signature=artifact_signature(paths.root, date),
+        rerun_stage=rerun_stage, rerun_token=rerun_token,
     )
 
 
@@ -450,6 +576,9 @@ def scheduler(paths: SchedulerPaths, args: argparse.Namespace) -> int:
                     job.last_artifact_signature = artifact
                     changed = True
                 complete, fingerprint = _state_fingerprint(paths.root, job.date)
+                if not _rerun_token_applied(paths.root, job.date, job.rerun_token):
+                    complete = False
+                    fingerprint = f"{fingerprint};rerun_pending={job.rerun_stage}"
                 if changed or fingerprint != job.last_fingerprint:
                     job.last_fingerprint = fingerprint
                     update_progress(conn, job.date, fingerprint)
@@ -553,6 +682,14 @@ def build_parser() -> argparse.ArgumentParser:
     enqueue_parser.add_argument("--reset-failed", action="store_true")
     run_parser = commands.add_parser("run", help="Run queued dates concurrently until no runnable date remains")
     run_parser.add_argument("--date", action="append", default=[], help="Optionally enqueue dates before starting")
+    run_parser.add_argument(
+        "--fresh-date", action="append", default=[],
+        help="Explicitly discard one queued date's local run artifacts once, then rerun it from discovery",
+    )
+    run_parser.add_argument(
+        "--rerun-date", action="append", default=[], metavar="YYYY-MM-DD:STAGE",
+        help="Requeue one date from writing, dedupe, structure, or publish while retaining upstream artifacts",
+    )
     run_parser.add_argument("--model", default="grok-4.5")
     run_parser.add_argument("--search-workers", type=int, default=7)
     run_parser.add_argument("--search-rounds", type=int, default=1)
@@ -602,6 +739,21 @@ def main() -> int:
     try:
         if args.date:
             enqueue(conn, args.date, model=args.model, search_workers=args.search_workers, search_rounds=args.search_rounds)
+        args.fresh_dates = set(args.fresh_date)
+        rerun_requests = parse_stage_rerun_requests(args.rerun_date)
+        overlap = args.fresh_dates & set(rerun_requests)
+        if overlap:
+            raise ValueError(f"dates cannot be both fresh and stage-rerun: {sorted(overlap)}")
+        if args.fresh_dates:
+            reset_dates_for_fresh_run(
+                conn, args.fresh_dates, model=args.model,
+                search_workers=args.search_workers, search_rounds=args.search_rounds,
+            )
+        if rerun_requests:
+            reset_dates_for_stage_rerun(
+                conn, rerun_requests, model=args.model,
+                search_workers=args.search_workers, search_rounds=args.search_rounds,
+            )
     finally:
         conn.close()
 

@@ -13,7 +13,7 @@ from http.client import IncompleteRead
 from dataclasses import asdict, dataclass
 from html import unescape
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 
@@ -68,6 +68,18 @@ class CoverDownloadError(OSError):
     """A cover could not be fetched within the bounded publisher budget."""
 
 
+def _http_url(url: str) -> str:
+    """Percent-encode non-ASCII URL components before opening an image."""
+    parts = urlsplit(url)
+    return urlunsplit((
+        parts.scheme,
+        parts.netloc.encode("idna").decode("ascii") if parts.netloc else parts.netloc,
+        quote(parts.path, safe="/%:@"),
+        quote(parts.query, safe="=&%:@/?+,"),
+        parts.fragment,
+    ))
+
+
 def original_metadata_cover(url: str, *, timeout: int = 20) -> CoverAsset | None:
     """Return an article's own social-card image, if its current HTML exposes one."""
     try:
@@ -91,15 +103,27 @@ def original_metadata_cover(url: str, *, timeout: int = 20) -> CoverAsset | None
 
 
 def commons_cover(
-    category: str, *, region_tags: list[str] | None = None, excluded_titles: set[str] | None = None,
+    category: str, *, content_anchors: list[str] | None = None, region_tags: list[str] | None = None,
+    excluded_titles: set[str] | None = None, require_content_anchor: bool = False,
 ) -> CoverAsset | None:
-    """Select the first landscape, reusable Commons image from fixed queries."""
-    queries = CATEGORY_QUERIES.get(category, CATEGORY_QUERIES["其他家办相关资讯"])
+    """Select a relevant, reusable Commons image from evidenced content anchors.
+
+    Category terms deliberately come last.  They are a visual-safety fallback,
+    not a substitute for the article's subject, institution, or location.
+    """
+    anchor_queries = tuple(_safe_anchor_queries(content_anchors or ()))
+    if require_content_anchor and not anchor_queries:
+        return None
+    if require_content_anchor:
+        queries = anchor_queries
+    else:
+        queries = CATEGORY_QUERIES.get(category, CATEGORY_QUERIES["其他家办相关资讯"])
+        queries = tuple(dict.fromkeys([*anchor_queries, *queries]))
     # A region only narrows skyline-like location imagery; no free-form article terms.
-    if category == "区域迁移与生态变化" and region_tags:
+    if not require_content_anchor and category == "区域迁移与生态变化" and region_tags:
         queries = tuple(f"{region} skyline" for region in region_tags[:1]) + queries
-    queries = tuple(dict.fromkeys([*queries, *NEUTRAL_FALLBACK_QUERIES]))
-    for query in queries:
+    generic_queries = () if require_content_anchor or category in SENSITIVE_CATEGORIES else NEUTRAL_FALLBACK_QUERIES
+    for query in tuple(dict.fromkeys([*queries, *generic_queries])):
         candidates = _commons_search(query)
         for item in candidates:
             if _usable(item) and str(item.get("title") or "") not in (excluded_titles or set()):
@@ -108,14 +132,18 @@ def commons_cover(
 
 
 def resolve_cover(
-    source_url: str, category: str, *, region_tags: list[str] | None = None, excluded_titles: set[str] | None = None,
+    source_url: str, category: str, *, content_anchors: list[str] | None = None,
+    region_tags: list[str] | None = None, excluded_titles: set[str] | None = None,
 ) -> CoverAsset | None:
-    return original_metadata_cover(source_url) or commons_cover(category, region_tags=region_tags, excluded_titles=excluded_titles)
+    return original_metadata_cover(source_url) or commons_cover(
+        category, content_anchors=content_anchors, region_tags=region_tags, excluded_titles=excluded_titles,
+    )
 
 
 def download_resolved_cover(
     source_url: str, category: str, target: Path, *, region_tags: list[str] | None = None,
-    excluded_titles: set[str] | None = None, skip_original: bool = False,
+    content_anchors: list[str] | None = None, excluded_titles: set[str] | None = None, skip_original: bool = False,
+    require_content_anchor: bool = False,
 ) -> tuple[CoverAsset, Path]:
     """Download an article image, falling back to Commons if it is not an image.
 
@@ -131,26 +159,40 @@ def download_resolved_cover(
                 return original, download_cover(original, target)
             except (OSError, ValueError, IncompleteRead):
                 pass
-    fallback = commons_cover(category, region_tags=region_tags, excluded_titles=excluded_titles)
+    fallback = commons_cover(
+        category, content_anchors=content_anchors, region_tags=region_tags, excluded_titles=excluded_titles,
+        require_content_anchor=require_content_anchor,
+    )
     if fallback is None:
         raise ValueError("no usable original or Wikimedia Commons cover")
     return fallback, download_cover(fallback, target)
 
 
-def download_cover(asset: CoverAsset, target: Path) -> Path:
-    """Download a cover with bounded socket and total-wall-clock time.
+def _safe_anchor_queries(anchors: list[str] | tuple[str, ...]) -> list[str]:
+    """Return bounded factual search strings supplied by the writing artifact."""
+    queries: list[str] = []
+    for anchor in anchors:
+        query = " ".join(str(anchor).split()).strip()
+        if 2 <= len(query) <= 120 and query not in queries:
+            queries.append(query)
+        if len(queries) == 4:
+            break
+    return queries
+
+
+def read_cover_bytes(image_url: str, *, timeout: int = COVER_READ_TIMEOUT_SECONDS) -> tuple[bytes, str]:
+    """Read one image with bounded socket, size, and total-wall-clock limits.
 
     ``HTTPResponse.read()`` without an amount may block forever when an origin
     advertises more bytes than it sends.  Read in fixed chunks so a stalled or
     truncated image raises promptly and lets the caller try Commons instead.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    request = Request(asset.image_url, headers={"User-Agent": USER_AGENT})
+    request = Request(_http_url(image_url), headers={"User-Agent": USER_AGENT})
     started_at = time.monotonic()
     chunks: list[bytes] = []
     size = 0
     try:
-        with urlopen(request, timeout=COVER_READ_TIMEOUT_SECONDS) as response:
+        with urlopen(request, timeout=timeout) as response:
             content_type = response.headers.get_content_type()
             while True:
                 if time.monotonic() - started_at >= COVER_DOWNLOAD_TIMEOUT_SECONDS:
@@ -173,6 +215,13 @@ def download_cover(asset: CoverAsset, target: Path) -> Path:
     data = b"".join(chunks)
     if len(data) < 1_000 or not content_type.startswith("image/"):
         raise ValueError("cover download did not return a usable image")
+    return data, content_type
+
+
+def download_cover(asset: CoverAsset, target: Path) -> Path:
+    """Download a cover to disk using the shared bounded image reader."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data, content_type = read_cover_bytes(asset.image_url)
     extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(content_type, ".img")
     output = target.with_suffix(extension)
     output.write_bytes(data)

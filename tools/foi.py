@@ -24,7 +24,7 @@ def _load_project_env() -> None:
 
 _load_project_env()
 
-from tools.brief_pipeline import publish_run, rewrite_details, run, status
+from tools.brief_pipeline import RERUNNABLE_STAGES, publish_run, rewrite_details, run, status
 from tools.brief_publish import republish_details
 
 
@@ -81,9 +81,19 @@ def main() -> int:
                 action="store_true",
                 help="After rewrite, overwrite Feishu detail docs for rewritten item_ids",
             )
+            command.add_argument(
+                "--refresh-all",
+                action="store_true",
+                help="Force a selected detail rewrite even when its existing page text passes validation",
+            )
         if name == "run":
             command.add_argument("--model")
             command.add_argument("--fresh", action="store_true")
+            command.add_argument("--rerun-stage", choices=RERUNNABLE_STAGES)
+            command.add_argument(
+                "--rerun-token", default="",
+                help=argparse.SUPPRESS,
+            )
             command.add_argument("--search-workers", type=int, default=7)
             command.add_argument("--search-rounds", type=int, default=1, help="Independent discovery search rounds")
             command.add_argument(
@@ -117,6 +127,8 @@ def main() -> int:
                 fresh=args.fresh,
                 search_workers=args.search_workers,
                 search_rounds=args.search_rounds,
+                rerun_stage=args.rerun_stage,
+                rerun_token=args.rerun_token or None,
             )
         except Exception:
             print("[foi] aborted with exception", flush=True)
@@ -131,6 +143,7 @@ def main() -> int:
             workspace=args.workspace,
             model=args.model,
             workers=args.workers,
+            refresh_all=args.refresh_all,
         )
         if args.republish and result.get("rewritten_ids"):
             from pathlib import Path as _Path

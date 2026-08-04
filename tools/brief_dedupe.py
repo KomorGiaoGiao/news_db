@@ -6,10 +6,8 @@ import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
 
-from tools.brief_cover import USER_AGENT, original_metadata_cover
+from tools.brief_cover import original_metadata_cover, read_cover_bytes
 from tools.common.jsonl import read_jsonl, write_jsonl
 from tools.daily_brief_contract import ContractError, validate_dedupe_decisions
 
@@ -47,7 +45,10 @@ def build_slate(run_dir: str | Path) -> dict[str, Any]:
     for item_id in ready_ids:
         article = reviewed[item_id]
         detail = details[item_id]
-        cover = fingerprint_cover(article["source_url"])
+        cover = fingerprint_cover(
+            article["source_url"],
+            cache_target=run_path / "covers" / article["item_id"],
+        )
         items.append({
             "item_id": item_id,
             "title_zh": str(detail.get("title_zh") or ""),
@@ -64,34 +65,21 @@ def build_slate(run_dir: str | Path) -> dict[str, Any]:
     return {"date": date, "items": items}
 
 
-def _http_url(url: str) -> str:
-    """Percent-encode non-ASCII path/query so urlopen can issue the request."""
-    parts = urlsplit(url)
-    return urlunsplit((
-        parts.scheme,
-        parts.netloc.encode("idna").decode("ascii") if parts.netloc else parts.netloc,
-        quote(parts.path, safe="/%:@"),
-        quote(parts.query, safe="=&%:@/?+,"),
-        parts.fragment,
-    ))
+def fingerprint_cover(
+    source_url: str, *, timeout: int = 20, cache_target: Path | None = None,
+) -> dict[str, str | None]:
+    """Probe original social-card image and content hash when downloadable.
 
-
-def fingerprint_cover(source_url: str, *, timeout: int = 20) -> dict[str, str | None]:
-    """Probe original social-card image and content hash when downloadable."""
+    Use the same bounded reader as publish so a truncated origin image is
+    treated as unusable instead of aborting the entire dedupe stage.
+    """
     asset = original_metadata_cover(source_url, timeout=timeout)
     if asset is None:
         return {"cover_status": "no_metadata", "cover_image_url": None, "cover_content_md5": None}
     try:
-        request = Request(_http_url(asset.image_url), headers={"User-Agent": USER_AGENT})
-        with urlopen(request, timeout=timeout) as response:
-            data = response.read()
-            content_type = response.headers.get_content_type()
-        if len(data) < 1_000 or not str(content_type).startswith("image/"):
-            return {
-                "cover_status": "metadata_unusable",
-                "cover_image_url": asset.image_url,
-                "cover_content_md5": None,
-            }
+        data, content_type = read_cover_bytes(asset.image_url, timeout=timeout)
+        if cache_target is not None:
+            _cache_cover_bytes(cache_target, data, content_type)
         return {
             "cover_status": "original_ready",
             "cover_image_url": asset.image_url,
@@ -103,6 +91,27 @@ def fingerprint_cover(source_url: str, *, timeout: int = 20) -> dict[str, str | 
             "cover_image_url": asset.image_url,
             "cover_content_md5": None,
         }
+
+
+def _cache_cover_bytes(cache_target: Path, data: bytes, content_type: str) -> None:
+    """Persist a valid original cover for publish-time reuse when possible."""
+    suffix = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+    }.get(content_type, ".img")
+    output = cache_target.with_suffix(suffix)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        for other_suffix in (".jpg", ".jpeg", ".png", ".webp", ".img"):
+            other = cache_target.with_suffix(other_suffix)
+            if other != output:
+                other.unlink(missing_ok=True)
+        output.write_bytes(data)
+    except OSError:
+        # The fingerprint remains useful even if a local cache write fails;
+        # publish can safely download the image again as a fallback.
+        return
 
 
 def enforce_cover_collisions(decisions: dict[str, Any], slate: dict[str, Any]) -> dict[str, Any]:

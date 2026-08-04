@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import os
+import signal
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,6 +27,23 @@ from tools.brief_publish import publish
 
 
 STAGES = ("discovery", "fetch", "review", "writing", "dedupe", "structure", "publish")
+RERUNNABLE_STAGES = STAGES[3:]
+STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "writing": (
+        "detail_briefs.jsonl", "writing_rejections.jsonl", "writing_attempts.jsonl",
+        "writing_workstation",
+    ),
+    "dedupe": (
+        "slate.json", "dedupe_decisions.json", "dedupe_report.json", "publish_queue.jsonl",
+        "dedupe_attempts.jsonl", "dedupe_workstation", "covers",
+    ),
+    "structure": (
+        "event_structures.jsonl", "structure_rejections.jsonl", "structure_attempts.jsonl",
+        "structure_workstations",
+    ),
+    # published.jsonl is intentionally retained as the remote upsert ledger.
+    "publish": (),
+}
 REVIEW_WORKERS = int(os.environ.get("FOI_REVIEW_WORKERS", "20"))
 WRITING_WORKERS = 10
 STRUCTURE_WORKERS = 10
@@ -47,6 +65,7 @@ DISCOVERY_MAX_ATTEMPTS = 2
 DISCOVERY_CODEX_TIMEOUT_SECONDS = 600
 MAX_ATTEMPTS = 3
 CODEX_TIMEOUT_SECONDS = 300
+WRITING_CODEX_TIMEOUT_SECONDS = 900
 
 
 def _log(message: str) -> None:
@@ -82,13 +101,18 @@ class Paths:
 def run(
     date: str, *, workspace: str | Path = ".", model: str | None = None, fresh: bool = False,
     search_workers: int = DEFAULT_SEARCH_WORKERS, search_rounds: int = DISCOVERY_ROUNDS,
+    rerun_stage: str | None = None, rerun_token: str | None = None,
 ) -> dict[str, Any]:
     Date.fromisoformat(date)
     paths = Paths(Path(workspace).resolve(), date)
+    if fresh and rerun_stage:
+        raise ValueError("--fresh and --rerun-stage cannot be used together")
     if fresh:
         shutil.rmtree(paths.run, ignore_errors=True)
     paths.run.mkdir(parents=True, exist_ok=True)
     state = _load_state(paths)
+    if rerun_stage:
+        state = prepare_stage_rerun(paths, rerun_stage, request_token=rerun_token)
     _log(f"[foi] date={date} model={model or '-'} workers={search_workers} rounds={search_rounds} run_dir={paths.run}")
     if not state["stages"]["discovery"]:
         _log("[foi] stage=discovery start")
@@ -191,6 +215,70 @@ def publish_run(date: str, *, workspace: str | Path = ".") -> dict[str, Any]:
     state["stages"]["publish"] = True
     _save_state(paths, state)
     return {"state": "published", "date": date, **stats}
+
+
+def prepare_stage_rerun(
+    paths: Paths, stage: str, *, request_token: str | None = None,
+) -> dict[str, Any]:
+    """Invalidate one stage and its downstream outputs exactly once.
+
+    Files are moved into a request-specific backup before regeneration.  The
+    published ledger is copied but retained in place because publish uses it to
+    update existing Feishu documents and records instead of creating duplicates.
+    """
+    if stage not in RERUNNABLE_STAGES:
+        allowed = ", ".join(RERUNNABLE_STAGES)
+        raise ValueError(f"unsupported rerun stage {stage!r}; choose one of: {allowed}")
+    token = request_token or stable_id("rerun", f"{paths.date}:{stage}:{os.urandom(16).hex()}")
+    state = _load_state(paths)
+    history = list(state.get("rerun_history") or [])
+    if any(str(row.get("request_token") or "") == token for row in history if isinstance(row, dict)):
+        return state
+    stages = state["stages"]
+    stage_index = STAGES.index(stage)
+    missing_prerequisites = [name for name in STAGES[:stage_index] if not stages.get(name)]
+    if missing_prerequisites:
+        raise ContractError(
+            f"cannot rerun {stage} before prerequisites complete: {', '.join(missing_prerequisites)}"
+        )
+    if stages.get("publish") and stage != "publish":
+        raise ContractError(
+            "published date only supports rerunning publish; use rewrite-details for item-level content changes"
+        )
+
+    backup_name = f"{stage}_{stable_id('request', token)}"
+    backup = paths.run / "rerun_backups" / backup_name
+    backup.mkdir(parents=True, exist_ok=True)
+    if paths.state.exists() and not (backup / "state.json").exists():
+        shutil.copy2(paths.state, backup / "state.json")
+
+    artifacts: list[str] = []
+    for downstream_stage in STAGES[stage_index:]:
+        for relative in STAGE_ARTIFACTS.get(downstream_stage, ()):
+            if relative not in artifacts:
+                artifacts.append(relative)
+    for relative in artifacts:
+        source = paths.run / relative
+        destination = backup / relative
+        if not source.exists() or destination.exists():
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(destination))
+
+    ledger = paths.run / "published.jsonl"
+    if ledger.exists() and not (backup / "published.jsonl").exists():
+        shutil.copy2(ledger, backup / "published.jsonl")
+    for downstream_stage in STAGES[stage_index:]:
+        stages[downstream_stage] = False
+    history.append({
+        "request_token": token,
+        "stage": stage,
+        "backup_dir": str(backup.relative_to(paths.run)),
+    })
+    state["rerun_history"] = history
+    _save_state(paths, state)
+    _log(f"[foi] rerun stage={stage} backup={backup}")
+    return state
 
 
 def _run_discovery(paths: Paths, model: str | None, workers: int, rounds: int = DISCOVERY_ROUNDS) -> None:
@@ -721,7 +809,7 @@ def _write_one(
         prompt = _writing_prompt(bilingual=not chinese_original_mode)
         for format_attempt in range(1, MAX_ATTEMPTS + 1):
             write_jsonl(workstation / "detail_briefs.jsonl", [])
-            _codex(workstation, prompt, model)
+            _codex(workstation, prompt, model, timeout_seconds=WRITING_CODEX_TIMEOUT_SECONDS)
             try:
                 details = _load_detail_briefs(workstation / "detail_briefs.jsonl")
             except ValueError as exc:
@@ -754,19 +842,21 @@ def _write_one(
                 continue
             _validate_original_sequence(detail, article["raw_text"], article["item_id"])
             _validate_chinese_original_sequence(detail, article["raw_text"], article["item_id"])
+            _validate_cover_anchors(detail, article["raw_text"], article["item_id"])
             try:
                 _validate_paragraph_split(detail, article["raw_text"], article["item_id"])
+                _validate_translation_fidelity(workstation, detail, article, model)
             except ContractError as exc:
                 append_jsonl(attempts_path, [{
                     "item_id": article["item_id"], "source_url": article["source_url"],
-                    "attempt": format_attempt, "result": "format_error", "error": str(exc),
+                    "attempt": format_attempt, "result": "translation_fidelity_error", "error": str(exc),
                 }])
                 prompt = (
                     _writing_prompt(bilingual=not chinese_original_mode)
-                    + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
+                    + "\n上一版未通过段落或翻译忠实度校验，必须重写同一篇，不得拒绝文章。"
                     + f"具体错误：{exc}。"
                     + _writing_retry_feedback(workstation / "detail_briefs.jsonl", str(exc))
-                    + ("若错误涉及 paragraphs 切分，必须把中文原文按完整意群拆成多组；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "若错误涉及 paragraphs 切分，必须把正文拆成多组中英对照段落；original 仍须是 raw_text 中按顺序的连续摘录，并跳过导航/广告/推荐/订阅等非正文。")
+                    + ("若错误涉及 paragraphs 切分，必须把中文原文按完整意群拆成多组；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "逐段重译，不得新增原文没有的事实、判断、建议、数字、主体或因果；不得删减限定条件、时间、数字、主体或链接；不得把推测译成事实。")
                 )
                 continue
             append_jsonl(attempts_path, [{"item_id": article["item_id"], "source_url": article["source_url"], "attempt": format_attempt, "result": "ok"}])
@@ -793,12 +883,12 @@ def _writing_prompt(*, bilingual: bool = True) -> str:
     """A compact executable contract; the long skill remains the source spec."""
     return """完整读取 single-brief-format.md，再读取 reviewed_articles.jsonl 中唯一一条文章。你不搜索、不拒绝文章、不解释过程；即使页面像活动页，也必须根据已给 raw_text 生成合格详情。
 
-只写 detail_briefs.jsonl，且只能写一行合法 JSON。顶层字段必须且只能是：status、item_id、title_zh、quicklook_zh、keywords、paragraphs、commentary_zh、source。禁止输出 Markdown、代码围栏、reason、decision、额外字段或第二行。
+只写 detail_briefs.jsonl，且只能写一行合法 JSON。顶层字段必须且只能是：status、item_id、title_zh、quicklook_zh、keywords、paragraphs、commentary_zh、source、cover_anchors。禁止输出 Markdown、代码围栏、reason、decision、额外字段或第二行。
 
-硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切分，长文门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url。
+硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切分，长文门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url；cover_anchors 为 0-4 条 {query,evidence}，只提取正文明确出现的主体、项目、公共机构或地点，query 用其原文常用名，evidence 必须是 raw_text 内的逐字短摘录。它只供程序检索合规图，绝不代表你在选图；正文没有可靠锚点时输出空数组。
 
 以下只是字段形状示例，内容必须换成当前文章事实与原文：
-{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论：先限定家办视角，给出功能判断，点出谁会用以及正文关键机制或数字，不重复快览。","这里是110至180个汉字的第二段家办评论：用正文其他事实坐实判断，或并读同篇线索后收成结构观点；不写仍需观察式备忘，不编造事实，不作投资建议。"],"source":{"name":"example.com","url":"https://example.com/story"}}
+{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论：先限定家办视角，给出功能判断，点出谁会用以及正文关键机制或数字，不重复快览。","这里是110至180个汉字的第二段家办评论：用正文其他事实坐实判断，或并读同篇线索后收成结构观点；不写仍需观察式备忘，不编造事实，不作投资建议。"],"source":{"name":"example.com","url":"https://example.com/story"},"cover_anchors":[{"query":"Example Wealth Group","evidence":"Example Wealth Group announced the new service."}]}
 
 现在只生成当前文章的一行 JSON 到 detail_briefs.jsonl。""" + ("\n\n本篇为英文原文：每个 paragraphs.original 必须为 raw_text 中逐字连续的英文摘录；zh 是对应完整中文翻译。" if bilingual else "\n\n本篇为中文原文：不翻译、不改写。每个 paragraphs.zh 必须为 raw_text 中逐字连续的中文原文摘录；每个 paragraphs.original 必须为 JSON null。")
 
@@ -827,6 +917,67 @@ def _validate_chinese_original_sequence(detail: dict[str, Any], raw_text: str, i
         if position < 0:
             raise ContractError(f"detail brief Chinese original is not an approved body excerpt: {item_id}")
         cursor = position + len(original)
+
+
+def _validate_cover_anchors(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
+    """Anchors must be traceable to the approved article, never model invention."""
+    for anchor in detail.get("cover_anchors") or []:
+        query = str(anchor.get("query") or "").strip()
+        evidence = str(anchor.get("evidence") or "").strip()
+        if not query or not evidence or evidence not in raw_text or query.casefold() not in raw_text.casefold():
+            raise ContractError(f"detail brief cover anchor is not an approved body excerpt: {item_id}")
+
+
+def _validate_translation_fidelity(
+    workstation: Path,
+    detail: dict[str, Any],
+    article: dict[str, Any],
+    model: str | None,
+) -> None:
+    """Reject bilingual output unless an isolated second pass finds it faithful."""
+    if _is_chinese_original_detail(detail):
+        return
+    audit_path = workstation / "translation_audit.json"
+    audit_path.unlink(missing_ok=True)
+    audit_input = {
+        "item_id": article["item_id"],
+        "paragraphs": [
+            {"index": index, "original": paragraph["original"], "zh": paragraph["zh"]}
+            for index, paragraph in enumerate(detail["paragraphs"], start=1)
+        ],
+    }
+    (workstation / "translation_audit_input.json").write_text(
+        json.dumps(audit_input, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    _codex(workstation, _translation_audit_prompt(), model)
+    try:
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise ContractError(f"translation fidelity audit did not produce valid JSON: {article['item_id']}") from exc
+    if not isinstance(audit, dict) or audit.get("status") not in {"pass", "fail"} or not isinstance(audit.get("issues"), list):
+        raise ContractError(f"translation fidelity audit has invalid schema: {article['item_id']}")
+    if audit["status"] == "pass" and not audit["issues"]:
+        return
+    issues = []
+    for issue in audit["issues"][:3]:
+        if not isinstance(issue, dict):
+            continue
+        index = issue.get("paragraph_index")
+        issue_type = str(issue.get("type") or "mismatch")
+        required_fix = str(issue.get("required_fix") or "rewrite faithfully")
+        issues.append(f"paragraph {index}: {issue_type}: {required_fix}")
+    summary = "; ".join(issues) or "auditor rejected the translation"
+    raise ContractError(f"translation fidelity failed: {summary}: {article['item_id']}")
+
+
+def _translation_audit_prompt() -> str:
+    return """You are a translation fidelity auditor. Read translation_audit_input.json only. Do not browse, search, edit detail_briefs.jsonl, or translate text yourself.
+
+For every original/zh pair, reject any added fact, interpretation, recommendation, entity, number, time, causal claim, or certainty; any omitted qualification, condition, entity, number, time, quote, link, or material fact; any conversion of speculation to fact; or any summary, restructuring, or editorial rewrite instead of a complete translation.
+
+Write exactly one JSON object to translation_audit.json and nothing else. Use this pass form: {"status":"pass","issues":[]}.
+Use this fail form: {"status":"fail","issues":[{"paragraph_index":1,"type":"added_fact|omission|overstatement|rewrite","source_evidence":"...","translation_evidence":"...","required_fix":"..."}]}.
+Use pass only when every pair is a direct, complete translation. Any uncertainty is fail."""
 
 
 def _rewrite_chinese_detail_as_original(article: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
@@ -950,11 +1101,14 @@ def rewrite_details(
     workspace: str | Path = ".",
     model: str | None = None,
     workers: int = WRITING_WORKERS,
+    refresh_all: bool = False,
 ) -> dict[str, Any]:
     """Rewrite selected detail briefs in place, then return rewrite stats.
 
     If item_ids is None, rewrite every published detail that currently fails the
-    multi-paragraph split gate.
+    multi-paragraph split gate. ``refresh_all`` deliberately rewrites selected
+    items even when their page prose is already valid, for contract additions
+    such as evidenced cover anchors.
     """
     paths = Paths(Path(workspace).resolve(), date)
     if not paths.reviewed.exists() or not paths.details.exists():
@@ -1001,7 +1155,7 @@ def rewrite_details(
         futures = {}
         for index, item_id in enumerate(targets, start=1):
             article = reviewed[item_id]
-            if _is_chinese_source(article["raw_text"]):
+            if _is_chinese_source(article["raw_text"]) and not refresh_all:
                 try:
                     rewritten[item_id] = _rewrite_chinese_detail_as_original(article, details[item_id])
                     _log(f"[foi] rewrite Chinese original ok {item_id} paragraphs={len(rewritten[item_id]['paragraphs'])}")
@@ -1077,18 +1231,38 @@ def _codex(
         raise ValueError("timeout_seconds must be positive")
     failures = []
     for attempt in range(1, attempts + 1):
+        process = subprocess.Popen(
+            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
         try:
-            result = subprocess.run(
-                command, text=True, capture_output=True, timeout=timeout, check=False,
-                start_new_session=True,
-            )
+            _stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
+            _terminate_process_group(process)
             failures.append(f"attempt {attempt}/{attempts}: timed out after {timeout}s")
             continue
-        if result.returncode == 0:
+        if process.returncode == 0:
             return
-        failures.append(f"attempt {attempt}/{attempts}: {result.stderr[-1000:]}")
+        failures.append(f"attempt {attempt}/{attempts}: {stderr[-1000:]}")
     raise RuntimeError(f"codex {workstation.name} failed after {attempts} attempts: {' | '.join(failures)}")
+
+
+def _terminate_process_group(process: subprocess.Popen[str]) -> None:
+    """Stop a timed-out Codex CLI and every descendant before retrying."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.communicate(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.communicate()
 
 
 def _load_state(paths: Paths) -> dict[str, Any]:

@@ -1,5 +1,10 @@
 import json
+import http.client
+import hashlib
+
+from tools.brief_cover import CoverAsset
 from tools.brief_dedupe import build_slate, enforce_cover_collisions, write_dedupe_artifacts
+from tools.brief_dedupe import fingerprint_cover
 from tools.common.jsonl import write_jsonl
 from tools.daily_brief_contract import ContractError
 import pytest
@@ -123,3 +128,50 @@ def test_build_slate_rejects_detail_without_reviewed(tmp_path, monkeypatch):
     })
     with pytest.raises(ContractError, match="without matching reviewed"):
         build_slate(run)
+
+
+def test_fingerprint_cover_treats_truncated_image_as_unusable(monkeypatch):
+    asset = CoverAsset("original_metadata", "https://example.com/broken.jpg", "Article metadata image")
+    monkeypatch.setattr("tools.brief_dedupe.original_metadata_cover", lambda *_a, **_k: asset)
+
+    def broken_urlopen(*_args, **_kwargs):
+        raise http.client.IncompleteRead(b"partial", 100)
+
+    monkeypatch.setattr("tools.brief_cover.urlopen", broken_urlopen)
+
+    result = fingerprint_cover("https://example.com/article")
+
+    assert result == {
+        "cover_status": "metadata_unusable",
+        "cover_image_url": asset.image_url,
+        "cover_content_md5": None,
+    }
+
+
+def test_fingerprint_cover_caches_valid_image_for_publish(monkeypatch, tmp_path):
+    asset = CoverAsset("original_metadata", "https://example.com/cover.jpg", "Article metadata image")
+    data = b"image-bytes" * 200
+    monkeypatch.setattr("tools.brief_dedupe.original_metadata_cover", lambda *_a, **_k: asset)
+
+    class Response:
+        headers = type("Headers", (), {"get_content_type": lambda _self: "image/jpeg"})()
+
+        def __init__(self):
+            self.chunks = [data, b""]
+
+        def read(self, _size):
+            return self.chunks.pop(0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr("tools.brief_cover.urlopen", lambda *_args, **_kwargs: Response())
+
+    cache_target = tmp_path / "covers" / "article"
+    result = fingerprint_cover("https://example.com/article", cache_target=cache_target)
+
+    assert result["cover_content_md5"] == hashlib.md5(data).hexdigest()
+    assert cache_target.with_suffix(".jpg").read_bytes() == data

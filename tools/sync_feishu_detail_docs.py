@@ -47,6 +47,14 @@ class ParagraphModel(BaseModel):
     original: str | None = None
 
 
+class CoverAnchorModel(BaseModel):
+    """A factual, text-evidenced retrieval anchor; it is not an image choice."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    query: str = Field(min_length=2, max_length=120)
+    evidence: str = Field(min_length=1, max_length=240)
+
+
 class DetailBriefModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -58,6 +66,7 @@ class DetailBriefModel(BaseModel):
     paragraphs: list[ParagraphModel] = Field(min_length=1)
     commentary_zh: list[str] = Field(min_length=2, max_length=2)
     source: SourceModel
+    cover_anchors: list[CoverAnchorModel] = Field(default_factory=list, max_length=4)
 
     @field_validator("title_zh")
     @classmethod

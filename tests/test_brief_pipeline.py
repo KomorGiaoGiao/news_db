@@ -1,4 +1,6 @@
 import json
+import signal
+import subprocess
 
 import pytest
 
@@ -13,6 +15,7 @@ from tools.brief_pipeline import (
     _run_discovery,
     _run_fetch,
     _run_review,
+    prepare_stage_rerun,
     run,
 )
 from tools.common.jsonl import read_jsonl, write_jsonl
@@ -397,12 +400,49 @@ def test_discovery_failure_without_urls_still_records_error(tmp_path, monkeypatc
 
 def test_codex_places_live_search_before_exec(tmp_path, monkeypatch):
     calls = []
-    class Result:
+    class Process:
+        pid = 123
         returncode = 0
-        stderr = ""
-    monkeypatch.setattr("tools.brief_pipeline.subprocess.run", lambda command, **kwargs: calls.append(command) or Result())
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+    monkeypatch.setattr("tools.brief_pipeline.subprocess.Popen", lambda command, **kwargs: calls.append(command) or Process())
     _codex(tmp_path, "search", "gpt-5.4", search=True)
     assert calls[0][:3] == ["codex", "--search", "exec"]
+
+
+def test_codex_timeout_terminates_process_group_before_retry(tmp_path, monkeypatch):
+    processes = []
+    killed = []
+
+    class Process:
+        returncode = None
+
+        def __init__(self):
+            self.pid = 1000 + len(processes)
+            self.communications = 0
+
+        def communicate(self, timeout=None):
+            self.communications += 1
+            if self.communications == 1:
+                raise subprocess.TimeoutExpired("codex", timeout)
+            self.returncode = -15
+            return "", ""
+
+    def fake_popen(*_args, **_kwargs):
+        process = Process()
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr("tools.brief_pipeline.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("tools.brief_pipeline.os.killpg", lambda pid, sig: killed.append((pid, sig)))
+
+    with pytest.raises(RuntimeError, match="timed out after 1s"):
+        _codex(tmp_path, "write", None, max_attempts=1, timeout_seconds=1)
+
+    assert killed == [(1000, signal.SIGTERM)]
+    assert processes[0].communications == 2
 
 
 def test_fetch_appends_each_completed_url_and_resumes_existing_rows(tmp_path, monkeypatch):
@@ -499,6 +539,11 @@ def test_single_article_writing_retries_a_display_format_error(tmp_path, monkeyp
     calls = []
     def fake_codex(workstation, prompt, *_args, **_kwargs):
         calls.append(prompt)
+        if "translation fidelity auditor" in prompt:
+            (workstation / "translation_audit.json").write_text(
+                '{"status":"pass","issues":[]}', encoding="utf-8"
+            )
+            return
         title = "短标题" if len(calls) == 1 else "测" * 18
         write_jsonl(workstation / "detail_briefs.jsonl", [{
             "status": "ok", "item_id": "article_1", "title_zh": title, "quicklook_zh": "快" * 150,
@@ -509,8 +554,69 @@ def test_single_article_writing_retries_a_display_format_error(tmp_path, monkeyp
         }])
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _article, detail, error = _write_one(tmp_path, article, skill, None, 1)
-    assert error is None and detail["title_zh"] == "测" * 18 and len(calls) == 2
+    assert error is None and detail["title_zh"] == "测" * 18 and len(calls) == 3
     assert "title_zh：当前 3 个汉字；合格范围 18-34；至少增加 15 个汉字" in calls[1]
+
+
+def test_translation_fidelity_rejects_editorial_rewrite(tmp_path, monkeypatch):
+    from tools.brief_pipeline import _validate_translation_fidelity
+
+    detail = {"paragraphs": [{"original": "The firm announced a new fund.", "zh": "该机构借新基金重塑全球资本版图。"}]}
+    article = {"item_id": "article_1"}
+
+    def fake_codex(workstation, *_args, **_kwargs):
+        (workstation / "translation_audit.json").write_text(
+            '{"status":"fail","issues":[{"paragraph_index":1,"type":"rewrite","required_fix":"remove the unsupported global-capital claim"}]}',
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+
+    with pytest.raises(ContractError, match="translation fidelity failed: paragraph 1: rewrite"):
+        _validate_translation_fidelity(tmp_path, detail, article, None)
+
+
+def test_writing_retries_after_translation_audit_rejects_rewrite(tmp_path, monkeypatch):
+    from tools.brief_pipeline import _write_one
+
+    article = {
+        "item_id": "article_1", "source_url": "https://example.com/story", "source_name": "example.com",
+        "title_original": "Story", "published_date": "2026-07-08", "date_evidence": "datePublished",
+        "category": "投资与配置动向", "region_tags": ["美国"], "content_shape": "具体事件",
+        "raw_text": "The firm announced a new fund.",
+    }
+    skill = tmp_path / "single-brief-format.md"
+    skill.write_text("format", encoding="utf-8")
+    prompts = []
+    audit_calls = 0
+
+    def fake_codex(workstation, prompt, *_args, **_kwargs):
+        nonlocal audit_calls
+        prompts.append(prompt)
+        if "translation fidelity auditor" in prompt:
+            audit_calls += 1
+            audit = (
+                '{"status":"fail","issues":[{"paragraph_index":1,"type":"rewrite",'
+                '"required_fix":"remove the unsupported claim"}]}'
+                if audit_calls == 1 else '{"status":"pass","issues":[]}'
+            )
+            (workstation / "translation_audit.json").write_text(audit, encoding="utf-8")
+            return
+        write_jsonl(workstation / "detail_briefs.jsonl", [{
+            "status": "ok", "item_id": "article_1", "title_zh": "测" * 18, "quicklook_zh": "快" * 150,
+            "keywords": ["投资与配置动向", "投资配置"],
+            "paragraphs": [{"zh": "该公司宣布了一只新基金。", "original": article["raw_text"]}],
+            "commentary_zh": ["评" * 110, "论" * 110],
+            "source": {"name": "example.com", "url": "https://example.com/story"},
+        }])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _article, detail, error = _write_one(tmp_path, article, skill, None, 1)
+
+    assert error is None and detail is not None and audit_calls == 2
+    retry_prompt = prompts[2]
+    assert "translation fidelity failed: paragraph 1: rewrite: remove the unsupported claim" in retry_prompt
+    assert "逐段重译，不得新增原文没有的事实" in retry_prompt
 
 
 def test_writing_retry_feedback_reports_actual_cjk_counts_and_safe_targets(tmp_path):
@@ -578,12 +684,20 @@ def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
                 "title_original": "Story", "published_date": "2026-07-08", "date_evidence": "visible date",
                 "category": "投资与配置动向", "region_tags": ["美国"], "content_shape": "具体事件", "raw_text": raw,
             }])
+        elif "translation fidelity auditor" in _prompt:
+            (workstation / "translation_audit.json").write_text(
+                '{"status":"pass","issues":[]}', encoding="utf-8"
+            )
         elif "writing_workstation" in str(workstation):
             calls["writing"] += 1
             write_jsonl(workstation / "detail_briefs.jsonl", [{
                 "status": "ok", "item_id": stable_id("article", source), "title_zh": "测" * 18, "quicklook_zh": "快" * 150,
                 "keywords": ["投资与配置动向", "投资配置", "财富管理"],
-                "paragraphs": [{"zh": "中文译文。", "original": raw}],
+                    "paragraphs": [
+                        {"zh": "中文译文一。", "original": "Full article body. " * 20},
+                        {"zh": "中文译文二。", "original": "Full article body. " * 20},
+                        {"zh": "中文译文三。", "original": "Full article body. " * 20},
+                    ],
                 "commentary_zh": ["评" * 110, "论" * 110],
                 "source": {"name": "example.com", "url": source},
             }])
@@ -625,12 +739,90 @@ def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
     assert result["stages"] == {
         "discovery": True, "fetch": True, "review": True, "writing": True, "dedupe": True, "structure": True, "publish": True,
     }
-    assert calls["search"] == 60
+    assert calls["search"] == 20
     assert calls["review"] >= 1
     assert calls["writing"] >= 1
     assert calls["dedupe"] >= 1
     assert calls["structure"] >= 1
     assert calls["publish"] == 1
+
+
+def test_stage_rerun_invalidates_downstream_and_is_idempotent(tmp_path):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    paths.state.write_text(json.dumps({
+        "date": paths.date,
+        "stages": {
+            "discovery": True, "fetch": True, "review": True, "writing": True,
+            "dedupe": True, "structure": True, "publish": False,
+        },
+    }), encoding="utf-8")
+    paths.details.write_text('{"item_id":"old"}\n', encoding="utf-8")
+    paths.dedupe_decisions.write_text('{"date":"2026-07-08","items":[]}\n', encoding="utf-8")
+    paths.structures.write_text('{"item_id":"old","events":[]}\n', encoding="utf-8")
+    ledger = paths.run / "published.jsonl"
+    ledger.write_text('{"item_id":"old","detail_doc_url":"https://example.com/doc"}\n', encoding="utf-8")
+
+    state = prepare_stage_rerun(paths, "writing", request_token="request-1")
+
+    assert state["stages"] == {
+        "discovery": True, "fetch": True, "review": True, "writing": False,
+        "dedupe": False, "structure": False, "publish": False,
+    }
+    assert not paths.details.exists()
+    assert not paths.dedupe_decisions.exists()
+    assert not paths.structures.exists()
+    assert ledger.exists()
+    backup = paths.run / state["rerun_history"][0]["backup_dir"]
+    assert (backup / "detail_briefs.jsonl").exists()
+    assert (backup / "dedupe_decisions.json").exists()
+    assert (backup / "event_structures.jsonl").exists()
+    assert (backup / "published.jsonl").exists()
+
+    paths.details.write_text('{"item_id":"partial-retry"}\n', encoding="utf-8")
+    repeated = prepare_stage_rerun(paths, "writing", request_token="request-1")
+
+    assert paths.details.read_text(encoding="utf-8") == '{"item_id":"partial-retry"}\n'
+    assert len(repeated["rerun_history"]) == 1
+
+
+def test_stage_rerun_rejects_non_publish_stage_after_live_publish(tmp_path):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    paths.state.write_text(json.dumps({
+        "date": paths.date,
+        "stages": {stage: True for stage in (
+            "discovery", "fetch", "review", "writing", "dedupe", "structure", "publish",
+        )},
+    }), encoding="utf-8")
+
+    with pytest.raises(ContractError, match="published date only supports rerunning publish"):
+        prepare_stage_rerun(paths, "dedupe", request_token="request-2")
+
+
+def test_published_date_can_rerun_publish_without_removing_ledger(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    paths.state.write_text(json.dumps({
+        "date": paths.date,
+        "stages": {stage: True for stage in (
+            "discovery", "fetch", "review", "writing", "dedupe", "structure", "publish",
+        )},
+    }), encoding="utf-8")
+    ledger = paths.run / "published.jsonl"
+    ledger.write_text('{"item_id":"old","detail_doc_url":"https://example.com/doc"}\n', encoding="utf-8")
+    calls = []
+    monkeypatch.setattr("tools.brief_pipeline.publish", lambda run_dir: calls.append(run_dir) or {"items": 1})
+
+    result = run(
+        paths.date, workspace=tmp_path, rerun_stage="publish", rerun_token="publish-request",
+    )
+
+    assert result["stages"]["publish"] is True
+    assert calls == [paths.run]
+    assert ledger.exists()
+    backup = paths.run / "rerun_backups" / f"publish_{stable_id('request', 'publish-request')}"
+    assert (backup / "published.jsonl").exists()
 
 
 def test_structure_retries_item_id_mismatch_then_succeeds(tmp_path, monkeypatch):
