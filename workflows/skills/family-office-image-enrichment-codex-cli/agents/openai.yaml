@@ -1,0 +1,4 @@
+interface:
+  display_name: "家办文章配图（Codex CLI）"
+  short_description: "Codex CLI 非交互 worker 用的家办文章封面和正文配图工作流"
+  default_prompt: "Use the Codex CLI family office image enrichment workflow to update the original Feishu document with a cover and dense in-article images, validate it, and then update the local database."

@@ -29,3 +29,9 @@ htmlcov/
 # Codex CLI run artifacts.
 agent.log
 agent.exit
+
+# Imported workflow artifacts are operational data, not source code.
+/workflows/**/backups/
+/workflows/**/images/
+/workflows/**/reports/
+/workflows/**/.scheduler_state.json

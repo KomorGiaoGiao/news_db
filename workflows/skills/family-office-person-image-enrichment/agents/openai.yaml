@@ -1,0 +1,6 @@
+interface:
+  display_name: "家办人物配图"
+  short_description: "为家办人物志补封面和章节配图"
+  default_prompt: "Use $family-office-person-image-enrichment to enrich a completed family-office key-person Feishu document with a cover image and section images."
+policy:
+  allow_implicit_invocation: true

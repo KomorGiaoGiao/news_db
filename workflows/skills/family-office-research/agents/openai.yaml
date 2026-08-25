@@ -1,0 +1,4 @@
+interface:
+  display_name: "家办深度研究 (Family Office Research)"
+  short_description: "深度研究与撰写家族办公室报告，含搜索、飞书上传承和数据库标记"
+  default_prompt: "Use $family-office-research to generate a deep family office research report. Follow the chapter-by-chapter search-first-then-write workflow, aim for 20+ searches per report, and publish to Feishu when done."

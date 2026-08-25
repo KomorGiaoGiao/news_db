@@ -1,0 +1,4 @@
+interface:
+  display_name: "核心人物深度研究 (Family Office Key Person Research)"
+  short_description: "深度研究与撰写家族办公室核心人物报告，基于本地人物数据库、飞书架构数据与网络搜索，含飞书上传承和数据库标记"
+  default_prompt: "Use $family-office-key-person-research to generate a deep-dive key person research report. Start with Phase 1 (baseline data from local DB), then Phase 2 (web search), then Phase 3 (chapter-by-chapter writing), and Phase 4 (publish to Feishu + update people.db)."
