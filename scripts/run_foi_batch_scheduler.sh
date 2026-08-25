@@ -9,8 +9,8 @@ LOG_FILE="$LOG_DIR/scheduler.log"
 if [[ "$#" -eq 0 ]]; then
   echo "usage: $0 YYYY-MM-DD [YYYY-MM-DD ...]"
   echo "       $0 YYYY-MM-DD:STAGE [YYYY-MM-DD:STAGE ...]"
-  echo "stages: writing dedupe structure publish"
-  echo "env: MODEL MAX_DATES SEARCH_WORKERS SEARCH_ROUNDS MAX_RETRIES"
+  echo "stages: review writing dedupe structure publish"
+  echo "env: MODEL MAX_DATES SEARCH_WORKERS SEARCH_ROUNDS MAX_RETRIES FOI_CODEX_PROFILE FOI_DISCOVERY_MODEL FOI_DISCOVERY_PROFILE FOI_DOWNSTREAM_PROFILE FOI_FRESH_DATES FOI_ONLY_DATES"
   exit 2
 fi
 mkdir -p "$LOG_DIR"
@@ -23,13 +23,34 @@ if [[ -f "$PID_FILE" ]]; then
   rm -f "$PID_FILE"
 fi
 
-MODEL="${MODEL:-grok-4.5}"
+MODEL="${MODEL:-gpt-5.6-terra}"
 MAX_DATES="${MAX_DATES:-2}"
-SEARCH_WORKERS="${SEARCH_WORKERS:-5}"
+SEARCH_WORKERS="${SEARCH_WORKERS:-7}"
 SEARCH_ROUNDS="${SEARCH_ROUNDS:-1}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
 NO_OUTPUT_TIMEOUT_MINUTES="${NO_OUTPUT_TIMEOUT_MINUTES:-90}"
 FOI_REVIEW_WORKERS="${FOI_REVIEW_WORKERS:-20}"
+FOI_CODEX_PROFILE="${FOI_CODEX_PROFILE:-terra}"
+FOI_DISCOVERY_MODEL="${FOI_DISCOVERY_MODEL:-}"
+FOI_DISCOVERY_PROFILE="${FOI_DISCOVERY_PROFILE:-yuren}"
+FOI_DOWNSTREAM_PROFILE="${FOI_DOWNSTREAM_PROFILE:-$FOI_CODEX_PROFILE}"
+FOI_FRESH_DATES="${FOI_FRESH_DATES:-}"
+FOI_ONLY_DATES="${FOI_ONLY_DATES:-}"
+REQUESTED_MODEL="$MODEL"
+REQUESTED_PROFILE="$FOI_CODEX_PROFILE"
+
+# Optional local provider secrets/profile defaults. Never commit this file.
+if [[ -f "$HOME/.codex/${REQUESTED_PROFILE}.env" ]]; then
+  # shellcheck disable=SC1090
+  source "$HOME/.codex/${REQUESTED_PROFILE}.env"
+fi
+MODEL="$REQUESTED_MODEL"
+FOI_CODEX_PROFILE="$REQUESTED_PROFILE"
+export FOI_CODEX_PROFILE
+export MODEL
+export FOI_DISCOVERY_MODEL
+export FOI_DISCOVERY_PROFILE
+export FOI_DOWNSTREAM_PROFILE
 cmd=("$ROOT/.venv/bin/python" -u -m tools.daily_brief_scheduler --workspace "$ROOT" run
   --model "$MODEL" --max-dates "$MAX_DATES" --search-workers "$SEARCH_WORKERS"
   --search-rounds "$SEARCH_ROUNDS" --max-retries "$MAX_RETRIES"
@@ -41,6 +62,20 @@ for value in "$@"; do
     cmd+=(--date "$value")
   fi
 done
+if [[ -n "$FOI_FRESH_DATES" ]]; then
+  IFS=',' read -r -a fresh_dates <<< "$FOI_FRESH_DATES"
+  for value in "${fresh_dates[@]}"; do
+    value="${value//[[:space:]]/}"
+    [[ -n "$value" ]] && cmd+=(--fresh-date "$value")
+  done
+fi
+if [[ -n "$FOI_ONLY_DATES" ]]; then
+  IFS=',' read -r -a only_dates <<< "$FOI_ONLY_DATES"
+  for value in "${only_dates[@]}"; do
+    value="${value//[[:space:]]/}"
+    [[ -n "$value" ]] && cmd+=(--only-date "$value")
+  done
+fi
 
 cd "$ROOT"
 export FOI_REVIEW_WORKERS

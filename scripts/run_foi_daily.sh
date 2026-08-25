@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATE="${1:-}"
 if [[ -z "$DATE" ]]; then
   echo "usage: $0 YYYY-MM-DD [-- extra foi args]"
-  echo "env: MODEL SEARCH_WORKERS SEARCH_ROUNDS FRESH=0|1"
+  echo "env: MODEL SEARCH_WORKERS SEARCH_ROUNDS FRESH=0|1 FOI_CODEX_PROFILE"
   exit 2
 fi
 shift || true
@@ -13,10 +13,24 @@ shift || true
 LOG_DIR="$ROOT/logs/foi_daily/$DATE"
 PID_FILE="$LOG_DIR/scheduler.pid"
 LOG_FILE="$LOG_DIR/scheduler.log"
-MODEL="${MODEL:-grok-4.5}"
-SEARCH_WORKERS="${SEARCH_WORKERS:-5}"
+MODEL="${MODEL:-deepseek-v4-flash}"
+SEARCH_WORKERS="${SEARCH_WORKERS:-7}"
 SEARCH_ROUNDS="${SEARCH_ROUNDS:-1}"
 FRESH="${FRESH:-0}"
+FOI_CODEX_PROFILE="${FOI_CODEX_PROFILE:-cf-fan}"
+STOP_AFTER="${STOP_AFTER:-}"
+REQUESTED_MODEL="$MODEL"
+REQUESTED_PROFILE="$FOI_CODEX_PROFILE"
+
+# Optional local provider secrets/profile defaults. Never commit this file.
+if [[ -f "$HOME/.codex/${REQUESTED_PROFILE}.env" ]]; then
+  # shellcheck disable=SC1090
+  source "$HOME/.codex/${REQUESTED_PROFILE}.env"
+fi
+MODEL="$REQUESTED_MODEL"
+FOI_CODEX_PROFILE="$REQUESTED_PROFILE"
+export FOI_CODEX_PROFILE
+export MODEL
 
 mkdir -p "$LOG_DIR"
 
@@ -47,6 +61,9 @@ cmd=(
 )
 if [[ "$FRESH" == "1" ]]; then
   cmd+=(--fresh)
+fi
+if [[ -n "$STOP_AFTER" ]]; then
+  cmd+=(--stop-after "$STOP_AFTER")
 fi
 # append any extra CLI args from caller
 if [[ "$#" -gt 0 ]]; then

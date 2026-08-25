@@ -29,10 +29,6 @@ _TOPIC_TAGS = {
     "AI", "财富管理", "家办生态",
 }
 
-def _cjk_length(text: str) -> int:
-    return sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
-
-
 class SourceModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -68,25 +64,18 @@ class DetailBriefModel(BaseModel):
     source: SourceModel
     cover_anchors: list[CoverAnchorModel] = Field(default_factory=list, max_length=4)
 
-    @field_validator("title_zh")
-    @classmethod
-    def title_length(cls, value: str) -> str:
-        if not 18 <= _cjk_length(value) <= 34:
-            raise ValueError("must contain 18-34 Chinese characters")
-        return value
-
     @field_validator("quicklook_zh")
     @classmethod
-    def quicklook_length(cls, value: str) -> str:
-        if "\n" in value or not 150 <= _cjk_length(value) <= 230:
-            raise ValueError("must be one 150-230 Chinese-character paragraph")
+    def quicklook_is_one_paragraph(cls, value: str) -> str:
+        if "\n" in value:
+            raise ValueError("quicklook_zh must be one paragraph")
         return value
 
     @field_validator("commentary_zh")
     @classmethod
-    def commentary_length(cls, value: list[str]) -> list[str]:
-        if any("\n" in part or not 110 <= _cjk_length(part) <= 180 for part in value):
-            raise ValueError("paragraphs must each contain 110-180 Chinese characters")
+    def commentary_paragraphs_have_no_line_breaks(cls, value: list[str]) -> list[str]:
+        if any("\n" in part for part in value):
+            raise ValueError("commentary paragraphs must not contain line breaks")
         return value
 
     @model_validator(mode="after")

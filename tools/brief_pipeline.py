@@ -12,6 +12,7 @@ import os
 import signal
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date as Date
@@ -27,8 +28,11 @@ from tools.brief_publish import publish
 
 
 STAGES = ("discovery", "fetch", "review", "writing", "dedupe", "structure", "publish")
-RERUNNABLE_STAGES = STAGES[3:]
+RERUNNABLE_STAGES = STAGES[2:]
 STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "review": (
+        "reviewed_articles.jsonl", "review_rejections.jsonl", "review_workstation",
+    ),
     "writing": (
         "detail_briefs.jsonl", "writing_rejections.jsonl", "writing_attempts.jsonl",
         "writing_workstation",
@@ -41,12 +45,14 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
         "event_structures.jsonl", "structure_rejections.jsonl", "structure_attempts.jsonl",
         "structure_workstations",
     ),
-    # published.jsonl is intentionally retained as the remote upsert ledger.
-    "publish": (),
+    # Keep the final ledger and per-item receipts in place so publish can resume
+    # after an interruption.  Move each reconciliation snapshot into the rerun
+    # backup so every remote cleanup decision remains auditable.
+    "publish": ("publish_reconciliation.json",),
 }
 REVIEW_WORKERS = int(os.environ.get("FOI_REVIEW_WORKERS", "20"))
 WRITING_WORKERS = 10
-STRUCTURE_WORKERS = 10
+STRUCTURE_WORKERS = int(os.environ.get("FOI_STRUCTURE_WORKERS", "10"))
 FETCH_WORKERS = 8
 DISCOVERY_ROUNDS = 1
 DISCOVERY_WORKSTATIONS = (
@@ -61,8 +67,15 @@ DISCOVERY_WORKSTATIONS = (
 DEFAULT_SEARCH_WORKERS = len(DISCOVERY_WORKSTATIONS)
 DISCOVERY_MIN_URLS = 30
 DISCOVERY_MAX_URLS = 40
-DISCOVERY_MAX_ATTEMPTS = 2
+DISCOVERY_MAX_ATTEMPTS = 2  # infra-only rediscovery budget (timeout/429/concurrency)
 DISCOVERY_CODEX_TIMEOUT_SECONDS = 600
+# Minimum live-search actions before an empty workstation may claim "no results".
+# Below this, empty output is treated as early_stop and retried with a stronger note.
+DISCOVERY_MIN_SEARCH_ATTEMPTS = int(os.environ.get("FOI_DISCOVERY_MIN_SEARCH_ATTEMPTS", "10"))
+# Stagger parallel discovery workers to reduce live-search / provider stampedes.
+DISCOVERY_WORKER_STAGGER_SECONDS = float(os.environ.get("FOI_DISCOVERY_STAGGER_SECONDS", "15"))
+# Keep enough CLI output to diagnose empty successful exits without huge logs.
+CODEX_OUTPUT_TAIL_CHARS = 8000
 MAX_ATTEMPTS = 3
 CODEX_TIMEOUT_SECONDS = 300
 WRITING_CODEX_TIMEOUT_SECONDS = 900
@@ -102,8 +115,11 @@ def run(
     date: str, *, workspace: str | Path = ".", model: str | None = None, fresh: bool = False,
     search_workers: int = DEFAULT_SEARCH_WORKERS, search_rounds: int = DISCOVERY_ROUNDS,
     rerun_stage: str | None = None, rerun_token: str | None = None,
+    stop_after: str | None = None,
 ) -> dict[str, Any]:
     Date.fromisoformat(date)
+    if stop_after not in {None, "discovery", "fetch", "review"}:
+        raise ValueError("stop_after must be discovery, fetch, review, or None")
     paths = Paths(Path(workspace).resolve(), date)
     if fresh and rerun_stage:
         raise ValueError("--fresh and --rerun-stage cannot be used together")
@@ -122,6 +138,8 @@ def run(
         _log("[foi] stage=discovery done")
     else:
         _log("[foi] stage=discovery skip")
+    if stop_after == "discovery":
+        return {"state": "partial", "date": date, "run_dir": str(paths.run), "stages": state["stages"]}
     if not state["stages"]["fetch"]:
         _log("[foi] stage=fetch start")
         _run_fetch(paths)
@@ -130,6 +148,8 @@ def run(
         _log("[foi] stage=fetch done")
     else:
         _log("[foi] stage=fetch skip")
+    if stop_after == "fetch":
+        return {"state": "partial", "date": date, "run_dir": str(paths.run), "stages": state["stages"]}
     if not state["stages"]["review"]:
         _log("[foi] stage=review start")
         _run_review(paths, model)
@@ -138,6 +158,8 @@ def run(
         _log("[foi] stage=review done")
     else:
         _log("[foi] stage=review skip")
+    if stop_after == "review":
+        return {"state": "partial", "date": date, "run_dir": str(paths.run), "stages": state["stages"]}
     if not state["stages"]["writing"]:
         _log("[foi] stage=writing start")
         _run_writing(paths, model)
@@ -293,7 +315,17 @@ def _run_discovery(paths: Paths, model: str | None, workers: int, rounds: int = 
         round_rows: dict[str, dict[str, Any]] = {}
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"foi-search-r{round_number}") as executor:
             futures = {
-                executor.submit(_discovery_worker, paths, paths.date, model, round_number, index, workers, rounds): index
+                executor.submit(
+                    _discovery_worker,
+                    paths,
+                    paths.date,
+                    model,
+                    round_number,
+                    index,
+                    workers,
+                    rounds,
+                    stagger_seconds=(index - 1) * DISCOVERY_WORKER_STAGGER_SECONDS,
+                ): index
                 for index in range(1, workers + 1)
             }
             for future in as_completed(futures):
@@ -337,8 +369,155 @@ def _run_discovery(paths: Paths, model: str | None, workers: int, rounds: int = 
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+
+def _discovery_effort_stats(workstation: Path, attempt_label: str) -> dict[str, Any]:
+    """Count how hard a discovery attempt searched.
+
+    Prefer ``discovery_attempts.jsonl`` (model ledger). Fall back to counting
+    ``web search:`` markers in the persisted Codex stderr for that attempt.
+    """
+    attempts_path = workstation / "discovery_attempts.jsonl"
+    attempt_rows = list(read_jsonl(attempts_path)) if attempts_path.exists() else []
+    search_count = len(attempt_rows)
+    source = "attempts_file" if search_count else "none"
+    if search_count == 0:
+        stderr_path = workstation / f"codex_{attempt_label}.stderr.txt"
+        if stderr_path.is_file():
+            stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+            web_hits = stderr_text.count("web search:")
+            if web_hits:
+                search_count = web_hits
+                source = "stderr_web_search"
+    return {
+        "search_count": search_count,
+        "search_count_source": source,
+        "attempt_ledger_rows": len(attempt_rows),
+    }
+
+
+def _discovery_is_early_stop(*, url_rows: int, search_count: int) -> bool:
+    """Empty result with too little search effort is an early stop, not exhaustion.
+
+    The parent sends one explicit continuation prompt for a clean under-quota
+    exit because a completed Codex CLI session cannot receive more feedback.
+    """
+    return url_rows <= 0 and search_count < DISCOVERY_MIN_SEARCH_ATTEMPTS
+
+
+def _discovery_meets_quota(rows: list[dict[str, Any]]) -> bool:
+    """Per-worker hard floor; fewer than DISCOVERY_MIN_URLS is never success."""
+    return len(rows) >= DISCOVERY_MIN_URLS
+
+
+def _discovery_is_infra_retryable(error: Exception | None) -> bool:
+    """Process-level discovery retries only for timeout / 429 / concurrency faults."""
+    if error is None:
+        return False
+    if isinstance(error, subprocess.TimeoutExpired):
+        return True
+    text = f"{type(error).__name__}: {error}".lower()
+    needles = (
+        "timed out",
+        "timeout",
+        "429",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "resource_exhausted",
+        "overloaded",
+        "capacity",
+        "concurrent",
+        "concurrency",
+        "503",
+        "502",
+        "temporarily unavailable",
+        "connection reset",
+        "connection aborted",
+        "server disconnected",
+        "econnreset",
+    )
+    return any(needle in text for needle in needles)
+
+
+def _discovery_retry_note(
+    *,
+    attempt: int,
+    previous_error: str,
+    previous_url_rows: int,
+) -> str:
+    """Instructions for an infrastructure-only rediscovery attempt."""
+    previous = attempt - 1
+    return (
+        f"\n上一次尝试因超时/限流/并发等基础设施故障中断"
+        f"（attempt {previous}/{DISCOVERY_MAX_ATTEMPTS}）：{previous_error}。"
+        f"当时 discovery_urls.jsonl 仅有 {previous_url_rows} 行，目标至少 {DISCOVERY_MIN_URLS} 条。"
+        "本轮是父进程仅在可恢复故障下发起的重试。保留已有文件内容，不得清空或覆盖；"
+        "继续 live web search，边搜边落盘；"
+        f"在凑满至少 {DISCOVERY_MIN_URLS} 条真实文章 URL 之前不得结束。"
+        "排除活动/注册/目录/招聘页之后，唯一合法动作是换 query 继续搜。"
+        f"本轮至少执行 {DISCOVERY_MIN_SEARCH_ATTEMPTS} 次彼此不同的 live web search，"
+        "并在每次搜索后立即追加一行到 discovery_attempts.jsonl。"
+        "聊天输出不能代替文件落盘。"
+    )
+
+
+def _discovery_continuation_note(*, attempt: int, previous_url_rows: int, search_count: int) -> str:
+    """Feedback for one output-gate continuation after a clean under-quota exit."""
+    missing = max(0, DISCOVERY_MIN_URLS - previous_url_rows)
+    return (
+        f"\n父进程的数量门发现你上一轮正常结束时只写了 {previous_url_rows} 条 URL"
+        f"（少 {missing} 条，attempt {attempt - 1}/{DISCOVERY_MAX_ATTEMPTS}；"
+        f"已执行 {search_count} 次 live search）。"
+        "这不是超时/429 重试，而是针对输出不足的明确续搜指令。"
+        "保留 discovery_urls.jsonl 和 discovery_attempts.jsonl 现有内容，绝对不得清空、覆盖或删除。"
+        f"从当前数量继续换 query 搜索并追加，凑满至少 {DISCOVERY_MIN_URLS} 条不同的真实 URL 后才可以结束。"
+        "此前因活动/注册/目录等被排除的页面不是结论；必须换主题、实体、域名或日期查询继续搜。"
+    )
+
+
+def _discovery_worker_prompt(
+    date: str,
+    *,
+    round_number: int,
+    rounds: int,
+    worker_number: int,
+    workers: int,
+    run_label: str,
+    responsibility: str,
+    retry_note: str = "",
+) -> str:
+    """Full prompt for one discovery workstation attempt."""
+    return (
+        _discovery_prompt(date)
+        + (
+            f"\n你是第 {round_number}/{rounds} 轮的独立搜索工位 {worker_number}/{workers}。"
+            f"\n本工位固定职责：{responsibility}"
+            f"你必须至少提供 {DISCOVERY_MIN_URLS} 条、最多 {DISCOVERY_MAX_URLS} 条彼此不同的真实 URL；"
+            f"不足 {DISCOVERY_MIN_URLS} 条不得结束。"
+            f"search_run 必须逐字写为 {run_label}，不得自行改名或拆分。"
+            "主要写入 discovery_urls.jsonl；每行字段只能是 url、title、search_run。"
+            "边搜边落盘：每确认一条 URL 就立刻追加一行，不要等凑齐后再写，避免超时丢结果。"
+            "每执行一次 live web search，立即向 discovery_attempts.jsonl 追加一行 JSON，"
+            '字段包含 query、kept、rejected_count，可选 note（如 all_event_pages）。'
+            f"在 discovery_urls.jsonl 不足 {DISCOVERY_MIN_URLS} 条时，你必须在本会话内继续换 query 搜索；"
+            f"至少完成 {DISCOVERY_MIN_SEARCH_ATTEMPTS} 次 live web search 之前，禁止以“没有结果/全是活动页”为由结束。"
+            "排除噪音页不是终点：排除后唯一合法动作是换 query 再搜。"
+            f"父进程不会因为你只写了 0 到 {DISCOVERY_MIN_URLS - 1} 条就轻易重跑工位；"
+            f"不足 {DISCOVERY_MIN_URLS} 条会被判失败。继续搜是你在本会话内的义务。"
+        )
+        + retry_note
+    )
+
+
 def _discovery_worker(
-    paths: Paths, date: str, model: str | None, round_number: int, worker_number: int, workers: int, rounds: int,
+    paths: Paths,
+    date: str,
+    model: str | None,
+    round_number: int,
+    worker_number: int,
+    workers: int,
+    rounds: int,
+    stagger_seconds: float = 0.0,
 ) -> list[dict[str, Any]]:
     """One search workstation; harvest partial URLs even when codex times out or exits non-zero."""
     run_label = f"round-{round_number}-worker-{worker_number:02d}"
@@ -347,50 +526,177 @@ def _discovery_worker(
     shutil.rmtree(workstation, ignore_errors=True)
     workstation.mkdir(parents=True)
     urls_path = workstation / "discovery_urls.jsonl"
+    attempts_path = workstation / "discovery_attempts.jsonl"
     urls_path.touch()
+    attempts_path.touch()
     error: Exception | None = None
+    # Keep failed/empty workstations for diagnosis (stdout/stderr tails, zero files).
+    keep_workstation = True
+    previous_error_text = ""
+    previous_url_rows = 0
+    previous_search_count = 0
+    previous_retry_kind = ""
+    if stagger_seconds > 0:
+        _log(f"[foi] discovery stagger {run_label}: sleep {stagger_seconds:.0f}s")
+        time.sleep(stagger_seconds)
     try:
-        try:
-            _codex(
-                workstation,
-                _discovery_prompt(date)
-                + (
-                    f"\n你是第 {round_number}/{rounds} 轮的独立搜索工位 {worker_number}/{workers}。"
-                    f"\n本工位固定职责：{responsibility}"
-                    f"你必须至少提供 {DISCOVERY_MIN_URLS} 条、最多 {DISCOVERY_MAX_URLS} 条彼此不同的真实 URL；"
-                    f"不足 {DISCOVERY_MIN_URLS} 条不得结束。"
-                    f"search_run 必须逐字写为 {run_label}，不得自行改名或拆分。"
-                    "只写 discovery_urls.jsonl；每行字段只能是 url、title、search_run。"
-                    "边搜边落盘：每确认一条 URL 就立刻追加一行，不要等凑齐后再写，避免超时丢结果。"
-                ),
-                model,
-                search=True,
-                max_attempts=DISCOVERY_MAX_ATTEMPTS,
-                timeout_seconds=DISCOVERY_CODEX_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:  # noqa: BLE001 - harvest whatever was already written
-            error = exc
-        rows = list(read_jsonl(urls_path))
-        if rows:
-            if error is not None:
+        for attempt in range(1, DISCOVERY_MAX_ATTEMPTS + 1):
+            attempt_label = f"attempt-{attempt}"
+            # The continuation must see and append to the first session's work.
+            # A new work station starts with empty ledgers only on attempt one.
+            if attempt == 1:
+                urls_path.write_text("", encoding="utf-8")
+                attempts_path.write_text("", encoding="utf-8")
+            retry_note = ""
+            if attempt > 1:
+                if previous_retry_kind == "infra":
+                    retry_note = _discovery_retry_note(
+                        attempt=attempt,
+                        previous_error=previous_error_text,
+                        previous_url_rows=previous_url_rows,
+                    )
+                else:
+                    retry_note = _discovery_continuation_note(
+                        attempt=attempt,
+                        previous_url_rows=previous_url_rows,
+                        search_count=previous_search_count,
+                    )
+            error = None
+            try:
+                # Exit code 0 only says the CLI completed. A discovery worker
+                # succeeds only after it persists at least DISCOVERY_MIN_URLS rows.
+                _codex(
+                    workstation,
+                    _discovery_worker_prompt(
+                        date,
+                        round_number=round_number,
+                        rounds=rounds,
+                        worker_number=worker_number,
+                        workers=workers,
+                        run_label=run_label,
+                        responsibility=responsibility,
+                        retry_note=retry_note,
+                    ),
+                    model,
+                    search=True,
+                    max_attempts=1,
+                    timeout_seconds=DISCOVERY_CODEX_TIMEOUT_SECONDS,
+                    persist_cli_output=True,
+                    attempt_label=attempt_label,
+                )
+            except Exception as exc:  # noqa: BLE001 - harvest whatever was already written
+                error = exc
+                rows = list(read_jsonl(urls_path))
+                effort = _discovery_effort_stats(workstation, attempt_label)
+                previous_error_text = f"{type(exc).__name__}: {exc}"
+                previous_url_rows = len(rows)
+                previous_search_count = effort["search_count"]
+                _log(
+                    f"[foi] discovery worker error {run_label} attempt={attempt}/{DISCOVERY_MAX_ATTEMPTS} "
+                    f"urls={len(rows)} searches={effort['search_count']} "
+                    f"via={effort['search_count_source']} error={type(exc).__name__}"
+                )
+                if _discovery_meets_quota(rows):
+                    # Quota already met before the infrastructure fault; keep harvest.
+                    append_jsonl(paths.run / "discovery_failures.jsonl", [{
+                        "search_run": run_label,
+                        "round": round_number,
+                        "worker": worker_number,
+                        "partial_harvest": True,
+                        "harvested": len(rows),
+                        "min_urls": DISCOVERY_MIN_URLS,
+                        "attempt": attempt,
+                        "error": previous_error_text,
+                    }])
+                    _log(
+                        f"[foi] discovery partial harvest {run_label}: "
+                        f"{len(rows)} urls kept after {type(exc).__name__}"
+                    )
+                    keep_workstation = False
+                    return rows
+                infra_retryable = _discovery_is_infra_retryable(exc)
+                early_stop = _discovery_is_early_stop(url_rows=len(rows), search_count=effort["search_count"])
                 append_jsonl(paths.run / "discovery_failures.jsonl", [{
                     "search_run": run_label,
                     "round": round_number,
                     "worker": worker_number,
-                    "partial_harvest": True,
-                    "harvested": len(rows),
-                    "error": f"{type(error).__name__}: {error}",
+                    "empty_output": len(rows) == 0,
+                    "thin_output": 0 < len(rows) < DISCOVERY_MIN_URLS,
+                    "early_stop": early_stop,
+                    "infra_retryable": infra_retryable,
+                    "attempt": attempt,
+                    "max_attempts": DISCOVERY_MAX_ATTEMPTS,
+                    "url_rows": len(rows),
+                    "min_urls": DISCOVERY_MIN_URLS,
+                    "search_count": effort["search_count"],
+                    "search_count_source": effort["search_count_source"],
+                    "min_search_attempts": DISCOVERY_MIN_SEARCH_ATTEMPTS,
+                    "error": previous_error_text,
                 }])
-                _log(
-                    f"[foi] discovery partial harvest {run_label}: "
-                    f"{len(rows)} urls kept after {type(error).__name__}"
-                )
-            return rows
-        if error is not None:
+                if infra_retryable and attempt < DISCOVERY_MAX_ATTEMPTS:
+                    previous_retry_kind = "infra"
+                    _log(
+                        f"[foi] discovery infra fault {run_label}; "
+                        f"retrying {attempt + 1}/{DISCOVERY_MAX_ATTEMPTS}"
+                    )
+                    continue
+                break
+            rows = list(read_jsonl(urls_path))
+            effort = _discovery_effort_stats(workstation, attempt_label)
+            previous_url_rows = len(rows)
+            previous_search_count = effort["search_count"]
+            _log(
+                f"[foi] discovery attempt done {run_label} attempt={attempt}/{DISCOVERY_MAX_ATTEMPTS} "
+                f"urls={len(rows)} searches={effort['search_count']} via={effort['search_count_source']}"
+            )
+            if _discovery_meets_quota(rows):
+                keep_workstation = False
+                return rows
+            # Codex has ended, so deliver the output-gate feedback in exactly
+            # one fresh model invocation while preserving its first artifact.
+            early_stop = _discovery_is_early_stop(url_rows=len(rows), search_count=effort["search_count"])
+            append_jsonl(paths.run / "discovery_failures.jsonl", [{
+                "search_run": run_label,
+                "round": round_number,
+                "worker": worker_number,
+                "empty_output": len(rows) == 0,
+                "thin_output": 0 < len(rows) < DISCOVERY_MIN_URLS,
+                "early_stop": early_stop,
+                "infra_retryable": False,
+                "model_continuation": attempt < DISCOVERY_MAX_ATTEMPTS,
+                "attempt": attempt,
+                "max_attempts": DISCOVERY_MAX_ATTEMPTS,
+                "url_rows": len(rows),
+                "min_urls": DISCOVERY_MIN_URLS,
+                "search_count": effort["search_count"],
+                "search_count_source": effort["search_count_source"],
+                "min_search_attempts": DISCOVERY_MIN_SEARCH_ATTEMPTS,
+            }])
+            _log(
+                f"[foi] discovery under-quota clean exit {run_label}: "
+                f"urls={len(rows)} < min={DISCOVERY_MIN_URLS}; "
+                f"model continuation={attempt < DISCOVERY_MAX_ATTEMPTS}"
+            )
+            if attempt < DISCOVERY_MAX_ATTEMPTS:
+                previous_retry_kind = "continuation"
+                continue
+            break
+        rows = list(read_jsonl(urls_path))
+        if error is not None and not _discovery_meets_quota(rows):
+            if _discovery_is_infra_retryable(error):
+                raise ContractError(
+                    f"discovery worker {run_label} infra fault after "
+                    f"{DISCOVERY_MAX_ATTEMPTS} attempts with {len(rows)} urls "
+                    f"(<{DISCOVERY_MIN_URLS}): {type(error).__name__}: {error}"
+                ) from error
             raise error
-        return []
+        raise ContractError(
+            f"discovery worker {run_label} exited with {len(rows)} URLs "
+            f"(need >={DISCOVERY_MIN_URLS}) after its output-gate continuation"
+        )
     finally:
-        shutil.rmtree(workstation, ignore_errors=True)
+        if not keep_workstation:
+            shutil.rmtree(workstation, ignore_errors=True)
 
 
 def _discovery_responsibility(worker_number: int) -> str:
@@ -822,7 +1128,7 @@ def _write_one(
                     + "\n上一版只因展示格式未通过校验，必须重写同一篇，不得拒绝文章。"
                     + f"具体错误：{exc}。"
                     + _writing_retry_feedback(workstation / "detail_briefs.jsonl", str(exc))
-                    + ("若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或原文摘录，必须按完整意群重写中文原文段落；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "若错误涉及标题/快览/关键词/评论长度或词表，优先修正对应字段；若错误涉及 paragraphs 切分或 original 摘录，必须重写 paragraphs（按自然段或完整意群切开，original 仍须是 raw_text 连续摘录并跳过非正文）。")
+                    + ("若错误涉及字段结构、关键词或词表，优先修正对应字段；若错误涉及 paragraphs 切分或原文摘录，必须按完整意群重写中文原文段落；每个 zh 必须是 raw_text 中按顺序的连续摘录，original 必须为 null。" if chinese_original_mode else "若错误涉及字段结构、关键词或词表，优先修正对应字段；若错误涉及 paragraphs 切分或 original 摘录，必须重写 paragraphs（按自然段或完整意群切开，original 仍须是 raw_text 连续摘录并跳过非正文）。")
                 )
                 continue
             if set(details) != {article["item_id"]}:
@@ -885,10 +1191,10 @@ def _writing_prompt(*, bilingual: bool = True) -> str:
 
 只写 detail_briefs.jsonl，且只能写一行合法 JSON。顶层字段必须且只能是：status、item_id、title_zh、quicklook_zh、keywords、paragraphs、commentary_zh、source、cover_anchors。禁止输出 Markdown、代码围栏、reason、decision、额外字段或第二行。
 
-硬格式：status 固定为 ok；item_id 原样回填；title_zh 必须 18-34 个汉字；quicklook_zh 必须单段且 150-230 个汉字；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切分，长文门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs；commentary_zh 恰好两段，每段 110-180 个汉字；source 只能原样回填输入 source_name 和 source_url；cover_anchors 为 0-4 条 {query,evidence}，只提取正文明确出现的主体、项目、公共机构或地点，query 用其原文常用名，evidence 必须是 raw_text 内的逐字短摘录。它只供程序检索合规图，绝不代表你在选图；正文没有可靠锚点时输出空数组。
+硬格式：status 固定为 ok；item_id 原样回填；title_zh、quicklook_zh 和 commentary_zh 的内容长度不设硬限制，但必须分别保持字符串、单段字符串、恰好两段字符串的结构；keywords 为 2-6 项，第一项必须等于输入 category，后续只可从 single-brief-format.md 的封闭词表选且不重复；paragraphs 必须按自然段或完整意群切分，长文门槛：raw_text≥500 至少 2 组，≥1500 至少 3 组，≥3000 至少 4 组；导航、广告、相关推荐、订阅、cookie、页脚等非正文不得进入 paragraphs；source 只能原样回填输入 source_name 和 source_url；cover_anchors 为 0-4 条 {query,evidence}，只提取正文明确出现的主体、项目、公共机构或地点，query 用其原文常用名，evidence 必须是 raw_text 内的逐字短摘录。它只供程序检索合规图，绝不代表你在选图；正文没有可靠锚点时输出空数组。
 
 以下只是字段形状示例，内容必须换成当前文章事实与原文：
-{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一段150至230个汉字的中文快览示例，第一句在开头说明主体、动作和对象，第二句只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。该段必须是一个自然段，不能换行，不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是110至180个汉字的第一段家办评论：先限定家办视角，给出功能判断，点出谁会用以及正文关键机制或数字，不重复快览。","这里是110至180个汉字的第二段家办评论：用正文其他事实坐实判断，或并读同篇线索后收成结构观点；不写仍需观察式备忘，不编造事实，不作投资建议。"],"source":{"name":"example.com","url":"https://example.com/story"},"cover_anchors":[{"query":"Example Wealth Group","evidence":"Example Wealth Group announced the new service."}]}
+{"status":"ok","item_id":"article_example","title_zh":"某机构发布跨境财富规划服务并扩展客户支持范围","quicklook_zh":"这里是一个单段中文快览示例：开头说明主体、动作和对象，随后只说明正文明确呈现的家办或财富管理关系，不加入原文没有披露的数字、因果或判断。不能换行、不能写成项目符号，也不能使用文章、本文或值得关注等词。","keywords":["税务居民、身份与跨境规划","跨境","财富管理"],"paragraphs":[{"zh":"这里是对应英文原文段落的完整中文翻译。","original":"An exact English paragraph copied from raw_text."}],"commentary_zh":["这里是第一段家办评论：先限定家办视角，给出功能判断，点出谁会用以及正文关键机制或数字，不重复快览。","这里是第二段家办评论：用正文其他事实坐实判断，或并读同篇线索后收成结构观点；不写仍需观察式备忘，不编造事实，不作投资建议。"],"source":{"name":"example.com","url":"https://example.com/story"},"cover_anchors":[{"query":"Example Wealth Group","evidence":"Example Wealth Group announced the new service."}]}
 
 现在只生成当前文章的一行 JSON 到 detail_briefs.jsonl。""" + ("\n\n本篇为英文原文：每个 paragraphs.original 必须为 raw_text 中逐字连续的英文摘录；zh 是对应完整中文翻译。" if bilingual else "\n\n本篇为中文原文：不翻译、不改写。每个 paragraphs.zh 必须为 raw_text 中逐字连续的中文原文摘录；每个 paragraphs.original 必须为 JSON null。")
 
@@ -1002,43 +1308,17 @@ def _cjk_len(text: str) -> int:
 
 
 def _writing_retry_feedback(detail_path: Path, error: str) -> str:
-    """Add program-calculated CJK counts to a format-retry prompt when available."""
+    """Add structural guidance to a format-retry prompt without length gates."""
     try:
         rows = list(read_jsonl(detail_path))
     except (OSError, ValueError, json.JSONDecodeError):
-        return "\n量化自检不可用：先按硬格式逐项自查后再输出。"
+        return "\n结构自检不可用：先按字段契约逐项自查后再输出。"
     if len(rows) != 1:
-        return "\n量化自检不可用：当前输出必须恰好一行 JSON。"
-
-    row = rows[0]
-    fields = [field for field in ("title_zh", "quicklook_zh", "commentary_zh") if field in error]
-    if not fields:
-        fields = ["title_zh", "quicklook_zh", "commentary_zh"]
-    lines = ["\n量化自检（程序只计算汉字；请按此修改，不要自行估算）："]
-
-    def add_count(label: str, value: object, low: int, high: int) -> None:
-        count = _cjk_len(value) if isinstance(value, str) else 0
-        if count < low:
-            delta = f"至少增加 {low - count} 个汉字"
-        elif count > high:
-            delta = f"至少减少 {count - high} 个汉字"
-        else:
-            delta = "当前字数合格，无需改动"
-        lines.append(f"- {label}：当前 {count} 个汉字；合格范围 {low}-{high}；{delta}。")
-
-    if "title_zh" in fields:
-        add_count("title_zh", row.get("title_zh"), 18, 34)
-    if "quicklook_zh" in fields:
-        add_count("quicklook_zh", row.get("quicklook_zh"), 150, 230)
-    if "commentary_zh" in fields:
-        comments = row.get("commentary_zh")
-        if not isinstance(comments, list):
-            lines.append("- commentary_zh：当前不是两段字符串；必须输出恰好两段评论。")
-        else:
-            for index, comment in enumerate(comments):
-                add_count(f"commentary_zh[{index}]", comment, 110, 180)
-    lines.append("安全目标：标题 22-30、快览 170-210、两段评论各 125-165 个汉字。")
-    return "\n".join(lines) + "\n"
+        return "\n结构自检不可用：当前输出必须恰好一行 JSON。"
+    return (
+        "\n结构自检：标题和正文内容长度不设硬门槛；请只修复字段类型、单段/两段结构、"
+        "顶层字段集合、关键词枚举、原文段落对应关系和证据引用问题。\n"
+    )
 
 
 def _validate_paragraph_split(detail: dict[str, Any], raw_text: str, item_id: str) -> None:
@@ -1204,6 +1484,24 @@ def rewrite_details(
     return result
 
 
+
+def _codex_disabled_skill_config_args() -> list[str]:
+    """Hide selected user skills from FOI Codex workers via config overrides.
+
+    Discovery agents kept trying `agent-reach` / Exa even though open search must
+    use Codex live web search. Default-disable that skill; override with
+    FOI_CODEX_DISABLED_SKILLS (comma-separated names) or set it to ``none``.
+    """
+    raw = (os.environ.get("FOI_CODEX_DISABLED_SKILLS") or "agent-reach").strip()
+    if raw.lower() in {"", "0", "false", "none", "-", "off"}:
+        return []
+    names = [part.strip() for part in raw.split(",") if part.strip()]
+    if not names:
+        return []
+    entries = ", ".join(f'{{name="{name}", enabled=false}}' for name in names)
+    return ["-c", f"skills.config=[{entries}]"]
+
+
 def _codex(
     workstation: Path,
     prompt: str,
@@ -1212,6 +1510,8 @@ def _codex(
     search: bool = False,
     max_attempts: int | None = None,
     timeout_seconds: int | None = None,
+    persist_cli_output: bool = False,
+    attempt_label: str | None = None,
 ) -> None:
     command = ["codex"]
     if search:
@@ -1220,8 +1520,14 @@ def _codex(
         # tests and independent discovery workstations.
         command.append("--search")
     command.extend(["exec", "--ephemeral", "--cd", str(workstation), "--sandbox", "workspace-write", "--skip-git-repo-check"])
+    # Optional dedicated CLI profile so FOI can use a different provider/model
+    # without rewriting the desktop/global ~/.codex/config.toml.
+    profile = (os.environ.get("FOI_CODEX_PROFILE") or os.environ.get("CODEX_PROFILE") or "").strip()
+    if profile:
+        command.extend(["--profile", profile])
     if model:
         command.extend(["--model", model])
+    command.extend(_codex_disabled_skill_config_args())
     command.append(prompt)
     attempts = MAX_ATTEMPTS if max_attempts is None else max_attempts
     timeout = CODEX_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
@@ -1232,37 +1538,105 @@ def _codex(
     failures = []
     for attempt in range(1, attempts + 1):
         process = subprocess.Popen(
-            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            command,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             start_new_session=True,
         )
+        stdout_text = ""
+        stderr_text = ""
+        timed_out = False
         try:
-            _stdout, stderr = process.communicate(timeout=timeout)
+            stdout_text, stderr_text = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _terminate_process_group(process)
+            timed_out = True
+            stdout_text, stderr_text = _terminate_process_group(process)
             failures.append(f"attempt {attempt}/{attempts}: timed out after {timeout}s")
+            if persist_cli_output:
+                _persist_codex_cli_output(
+                    workstation,
+                    attempt_label or f"attempt-{attempt}",
+                    stdout_text=stdout_text,
+                    stderr_text=stderr_text,
+                    returncode=process.returncode,
+                    timed_out=True,
+                    timeout_seconds=timeout,
+                )
             continue
+        if persist_cli_output:
+            _persist_codex_cli_output(
+                workstation,
+                attempt_label or f"attempt-{attempt}",
+                stdout_text=stdout_text,
+                stderr_text=stderr_text,
+                returncode=process.returncode,
+                timed_out=False,
+                timeout_seconds=timeout,
+            )
         if process.returncode == 0:
             return
-        failures.append(f"attempt {attempt}/{attempts}: {stderr[-1000:]}")
+        tail = (stderr_text or "")[-1000:]
+        failures.append(f"attempt {attempt}/{attempts}: {tail}")
     raise RuntimeError(f"codex {workstation.name} failed after {attempts} attempts: {' | '.join(failures)}")
 
 
-def _terminate_process_group(process: subprocess.Popen[str]) -> None:
+def _persist_codex_cli_output(
+    workstation: Path,
+    attempt_label: str,
+    *,
+    stdout_text: str,
+    stderr_text: str,
+    returncode: int | None,
+    timed_out: bool,
+    timeout_seconds: int,
+) -> None:
+    """Write truncated CLI streams so empty discovery exits are diagnosable."""
+    workstation.mkdir(parents=True, exist_ok=True)
+    stdout_tail = _tail_text(stdout_text or "", CODEX_OUTPUT_TAIL_CHARS)
+    stderr_tail = _tail_text(stderr_text or "", CODEX_OUTPUT_TAIL_CHARS)
+    (workstation / f"codex_{attempt_label}.stdout.txt").write_text(stdout_tail, encoding="utf-8")
+    (workstation / f"codex_{attempt_label}.stderr.txt").write_text(stderr_tail, encoding="utf-8")
+    meta = {
+        "attempt_label": attempt_label,
+        "returncode": returncode,
+        "timed_out": timed_out,
+        "timeout_seconds": timeout_seconds,
+        "stdout_chars": len(stdout_text or ""),
+        "stderr_chars": len(stderr_text or ""),
+        "stdout_tail_chars": len(stdout_tail),
+        "stderr_tail_chars": len(stderr_tail),
+    }
+    (workstation / f"codex_{attempt_label}.meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _tail_text(text: str, limit: int) -> str:
+    if limit < 1 or len(text) <= limit:
+        return text
+    return text[-limit:]
+
+
+def _terminate_process_group(process: subprocess.Popen[str]) -> tuple[str, str]:
     """Stop a timed-out Codex CLI and every descendant before retrying."""
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     try:
-        process.communicate(timeout=5)
-        return
+        stdout_text, stderr_text = process.communicate(timeout=5)
+        return stdout_text or "", stderr_text or ""
     except subprocess.TimeoutExpired:
         pass
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    process.communicate()
+    stdout_text, stderr_text = process.communicate()
+    return stdout_text or "", stderr_text or ""
 
 
 def _load_state(paths: Paths) -> dict[str, Any]:
@@ -1287,7 +1661,7 @@ def _save_state(paths: Paths, state: dict[str, Any]) -> None:
 
 def _discovery_prompt(date: str) -> str:
     return f"""你是一名专注于全球家族办公室（Family Office）的新闻研究助手。
-目标是找到严格属于 {date} 的全球家办资讯 URL。并行搜索必须覆盖以下 11 类：
+目标是找到发布日期严格属于 {date} 的全球家办资讯 URL（候选池）。并行搜索必须覆盖以下 11 类：
 1. 人员与团队变动：家办高管任命、离职、团队扩张、投资负责人更替、顾问或专业服务团队调整。
 2. 家办 / 家族企业结构变化：新设、拆分、合并、重组家办；家族控股平台、家族企业、投资实体或治理架构调整。
 3. 传承与治理：代际交接、继任、家族宪章、董事会治理、家族决策机制、下一代培养。
@@ -1300,7 +1674,12 @@ def _discovery_prompt(date: str) -> str:
 10. 区域迁移与生态变化：家办迁址、财富中心竞争、区域政策、服务机构集聚或市场环境变化。
 11. 其他家办相关资讯：仍与家办、家族财富、家族企业或超高净值人群密切相关但不属于前十类。
 
-这是第一阶段，只求尽可能扩大真实 URL 候选池；不要判断最终是否家办相关、不要判断采用与否、不要编造 URL。只返回页面、标题、署名日期、页面元数据或可靠搜索结果明确显示为 {date} 的 URL；不得用相邻日期、更新时间或搜索页日期冒充发布日期。每行 JSON 只能写 url、title、search_run。"""
+这是第一阶段，只收“具体新闻/公告/专业解读”页面，不返回活动注册、会议日程、课程/网络研讨会、奖项报名、营销落地页、搜索结果页、标签/分类/目录页、公司/慈善机构注册查询页、年报或账目申报截止页面、招聘页、通用首页。页面中的活动举行日、注册截止日、公司成立日、账户/年报到期日、促销期、更新时间都不能作为收录理由。
+
+不要判断最终是否采用或写作。本阶段只建候选 URL 池：该 URL 必须指向一篇独立内容，标题或摘要能看出与家办、家族财富、家族企业或超高净值人群有实质关系；搜索结果或页面迹象显示它可能发布于 {date} 即可先收录。不要因为无法 100% 核验发布日而整批留空——日期硬核验在后续 review，本阶段宁可多收候选。不要编造 URL。每行 JSON 只能写 url、title、search_run。
+
+搜索通道硬规则：只使用本会话已启用的 Codex live web search。禁止调用、安装、配置或依赖 agent-reach、Exa、Firecrawl Search 或其他旁路搜索 skill/CLI；它们未配置也不许尝试，失败时不得写进结果总结当理由。旁路不可用时继续用 live web search 收集候选，并边搜边落盘 discovery_urls.jsonl。
+把活动/注册/目录页排除后不得收工：必须换 query 继续搜。未写满目标条数且 live search 次数不足时，禁止以“全是不合格页/没有结果”结束。"""
 
 
 def _review_prompt(date: str) -> str:

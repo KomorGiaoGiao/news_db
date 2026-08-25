@@ -5,6 +5,7 @@ import argparse
 import atexit
 import json
 import os
+import re
 import signal
 import sys
 from pathlib import Path
@@ -26,6 +27,80 @@ _load_project_env()
 
 from tools.brief_pipeline import RERUNNABLE_STAGES, publish_run, rewrite_details, run, status
 from tools.brief_publish import republish_details
+
+
+_PROFILE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_PROFILE_ENV_RE = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)")
+_ENV_REFERENCE_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _profile_environment(profile: str) -> dict[str, str]:
+    if not _PROFILE_NAME_RE.fullmatch(profile):
+        raise ValueError(f"invalid Codex profile name: {profile!r}")
+    path = Path.home() / ".codex" / f"{profile}.env"
+    if not path.is_file():
+        raise RuntimeError(f"Codex profile environment file is missing: {path}")
+
+    values: dict[str, str] = {}
+    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _PROFILE_ENV_RE.fullmatch(line)
+        if not match:
+            raise ValueError(f"invalid environment assignment in {path}:{line_number}")
+        key, value = match.groups()
+        value = value.strip()
+        if value[:1] in {"\"", "'"}:
+            if len(value) < 2 or value[-1] != value[0]:
+                raise ValueError(f"unterminated quoted value in {path}:{line_number}")
+            value = value[1:-1]
+
+        def _resolve_reference(reference: re.Match[str]) -> str:
+            name = reference.group(1) or reference.group(2)
+            return values.get(name, os.environ.get(name, ""))
+
+        values[key] = _ENV_REFERENCE_RE.sub(_resolve_reference, value)
+    return values
+
+
+def _activate_profile(profile: str, previous_keys: set[str]) -> set[str]:
+    values = _profile_environment(profile)
+    for key in previous_keys:
+        os.environ.pop(key, None)
+    os.environ.update(values)
+    os.environ["FOI_CODEX_PROFILE"] = profile
+    print(f"[foi] activated Codex profile={profile}", flush=True)
+    return set(values)
+
+
+def _run_staged(args: argparse.Namespace) -> dict:
+    downstream_profile = args.downstream_profile or os.environ.get("FOI_CODEX_PROFILE", "").strip()
+    activated_keys = _activate_profile(args.discovery_profile, set())
+    run(
+        args.date,
+        workspace=args.workspace,
+        model=args.discovery_model,
+        fresh=args.fresh,
+        search_workers=args.search_workers,
+        search_rounds=args.search_rounds,
+        stop_after="discovery",
+    )
+    if args.stop_after == "discovery":
+        return status(args.date, workspace=args.workspace)
+
+    if not downstream_profile:
+        raise ValueError("--downstream-profile is required when --discovery-model is used")
+    _activate_profile(downstream_profile, activated_keys)
+    return run(
+        args.date,
+        workspace=args.workspace,
+        model=args.model,
+        fresh=False,
+        search_workers=args.search_workers,
+        search_rounds=args.search_rounds,
+        stop_after=args.stop_after,
+    )
 
 
 def _write_pid_file(path: Path | None) -> Path | None:
@@ -88,6 +163,19 @@ def main() -> int:
             )
         if name == "run":
             command.add_argument("--model")
+            command.add_argument(
+                "--discovery-model",
+                help="Use this model only for discovery, then continue with --model",
+            )
+            command.add_argument(
+                "--discovery-profile",
+                default="cf-fan",
+                help="Codex profile for --discovery-model (default: cf-fan)",
+            )
+            command.add_argument(
+                "--downstream-profile",
+                help="Codex profile for fetch through publish; defaults to FOI_CODEX_PROFILE",
+            )
             command.add_argument("--fresh", action="store_true")
             command.add_argument("--rerun-stage", choices=RERUNNABLE_STAGES)
             command.add_argument(
@@ -96,6 +184,11 @@ def main() -> int:
             )
             command.add_argument("--search-workers", type=int, default=7)
             command.add_argument("--search-rounds", type=int, default=1, help="Independent discovery search rounds")
+            command.add_argument(
+                "--stop-after",
+                choices=("discovery", "fetch", "review"),
+                help="Exit cleanly after this stage without running later stages",
+            )
             command.add_argument(
                 "--pid-file",
                 default="",
@@ -109,6 +202,8 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.command == "run":
+        if args.discovery_model and args.rerun_stage:
+            parser.error("--discovery-model cannot be combined with --rerun-stage")
         if args.detach_session:
             try:
                 os.setpgrp()
@@ -120,16 +215,20 @@ def main() -> int:
         _write_pid_file(pid_path)
         atexit.register(_remove_pid_file, pid_path)
         try:
-            result = run(
-                args.date,
-                workspace=args.workspace,
-                model=args.model,
-                fresh=args.fresh,
-                search_workers=args.search_workers,
-                search_rounds=args.search_rounds,
-                rerun_stage=args.rerun_stage,
-                rerun_token=args.rerun_token or None,
-            )
+            if args.discovery_model:
+                result = _run_staged(args)
+            else:
+                result = run(
+                    args.date,
+                    workspace=args.workspace,
+                    model=args.model,
+                    fresh=args.fresh,
+                    search_workers=args.search_workers,
+                    search_rounds=args.search_rounds,
+                    rerun_stage=args.rerun_stage,
+                    rerun_token=args.rerun_token or None,
+                    stop_after=args.stop_after,
+                )
         except Exception:
             print("[foi] aborted with exception", flush=True)
             raise

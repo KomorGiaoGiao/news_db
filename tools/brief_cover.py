@@ -26,6 +26,7 @@ SENSITIVE_CATEGORIES = frozenset({"家族纠纷与继承争议", "诉讼、监�
 # download, including a server which trickles bytes forever.
 COVER_DOWNLOAD_TIMEOUT_SECONDS = 25
 COVER_READ_TIMEOUT_SECONDS = 5
+COVER_RESOLUTION_TIMEOUT_SECONDS = 90
 COVER_MAX_BYTES = 15_000_000
 COVER_CHUNK_BYTES = 64 * 1024
 
@@ -123,7 +124,13 @@ def commons_cover(
     if not require_content_anchor and category == "区域迁移与生态变化" and region_tags:
         queries = tuple(f"{region} skyline" for region in region_tags[:1]) + queries
     generic_queries = () if require_content_anchor or category in SENSITIVE_CATEGORIES else NEUTRAL_FALLBACK_QUERIES
+    started_at = time.monotonic()
     for query in tuple(dict.fromkeys([*queries, *generic_queries])):
+        remaining = COVER_RESOLUTION_TIMEOUT_SECONDS - (time.monotonic() - started_at)
+        if remaining <= 0:
+            raise CoverDownloadError(
+                f"Wikimedia Commons cover resolution exceeded {COVER_RESOLUTION_TIMEOUT_SECONDS}s"
+            )
         candidates = _commons_search(query)
         for item in candidates:
             if _usable(item) and str(item.get("title") or "") not in (excluded_titles or set()):
@@ -228,7 +235,7 @@ def download_cover(asset: CoverAsset, target: Path) -> Path:
     return output
 
 
-def _commons_search(query: str) -> list[dict]:
+def _commons_search(query: str, *, timeout: int = 15) -> list[dict]:
     params = {
         # A daily gallery may need dozens of distinct fallback images in the
         # same category.  Twelve candidates exhaust immediately once prior
@@ -238,7 +245,7 @@ def _commons_search(query: str) -> list[dict]:
     }
     request = Request(f"{COMMONS_API}?{urlencode(params)}", headers={"User-Agent": USER_AGENT})
     try:
-        with urlopen(request, timeout=45) as response:
+        with urlopen(request, timeout=timeout) as response:
             data = json.load(response)
     except (OSError, json.JSONDecodeError):
         return []

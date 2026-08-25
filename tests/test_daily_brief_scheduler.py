@@ -50,6 +50,20 @@ def test_atomic_claim_never_returns_a_date_twice(tmp_path):
     assert len(set(claimed)) == 10
 
 
+def test_claim_one_can_be_limited_to_requested_dates(tmp_path):
+    paths = SchedulerPaths(tmp_path)
+    conn = connect(paths)
+    try:
+        enqueue(conn, ["2026-05-09", "2026-07-29"], model="test", search_workers=1, search_rounds=1)
+
+        claimed = claim_one(conn, "only-729", allowed_dates={"2026-07-29"})
+
+        assert claimed and claimed["date"] == "2026-07-29"
+        assert conn.execute("SELECT status FROM daily_jobs WHERE date='2026-05-09'").fetchone()[0] == "queued"
+    finally:
+        conn.close()
+
+
 def test_connect_migrates_existing_queue_with_stage_rerun_columns(tmp_path):
     paths = SchedulerPaths(tmp_path)
     paths.base.mkdir(parents=True)
@@ -159,6 +173,25 @@ def test_fresh_reset_requeues_only_the_requested_date_with_new_search_config(tmp
         ).fetchone()
         assert tuple(first) == ("queued", 0, None, "gpt-5.6-luna", 7, 2)
         assert tuple(second) == ("queued", "old", 1)
+    finally:
+        conn.close()
+
+
+def test_enqueue_reset_failed_refreshes_queued_job_configuration(tmp_path):
+    paths = SchedulerPaths(tmp_path)
+    conn = connect(paths)
+    try:
+        enqueue(conn, ["2026-07-01"], model="old", search_workers=5, search_rounds=1)
+
+        assert enqueue(
+            conn, ["2026-07-01"], model="gpt-5.6-luna", search_workers=7,
+            search_rounds=2, reset_failed=True,
+        ) == 1
+
+        row = conn.execute(
+            "SELECT status, attempts, model, search_workers, search_rounds FROM daily_jobs WHERE date='2026-07-01'"
+        ).fetchone()
+        assert tuple(row) == ("queued", 0, "gpt-5.6-luna", 7, 2)
     finally:
         conn.close()
 

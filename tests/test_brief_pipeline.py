@@ -22,6 +22,24 @@ from tools.common.jsonl import read_jsonl, write_jsonl
 from tools.daily_brief_contract import ContractError
 from tools.common.text import stable_id
 
+@pytest.fixture(autouse=True)
+def _disable_discovery_stagger(monkeypatch):
+    """Unit tests should not sleep 15s * worker_index on every discovery run."""
+    monkeypatch.setattr("tools.brief_pipeline.DISCOVERY_WORKER_STAGGER_SECONDS", 0.0)
+
+
+def _quota_discovery_rows(workstation, *, prefix: str | None = None):
+    """Write a full per-worker discovery quota of valid URL rows."""
+    base = prefix or f"https://example.com/{workstation.name}"
+    return [
+        {
+            "url": f"{base}-{index}",
+            "title": f"Story {index}",
+            "search_run": workstation.name,
+        }
+        for index in range(30)
+    ]
+
 
 def test_review_refuses_model_that_changes_cached_body(tmp_path, monkeypatch):
     paths = Paths(tmp_path, "2026-07-08")
@@ -251,10 +269,16 @@ def test_discovery_runs_independent_workers_and_deduplicates_urls(tmp_path, monk
     def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         calls.append((workstation.name, search))
         index = workstation.name.rsplit("-", 1)[1]
-        write_jsonl(workstation / "discovery_urls.jsonl", [
-            {"url": "https://example.com/shared", "title": "Shared", "search_run": index},
-            {"url": f"https://example.com/{index}", "title": f"Story {index}", "search_run": index},
-        ])
+        rows = [{"url": "https://example.com/shared", "title": "Shared", "search_run": workstation.name}]
+        rows.extend(
+            {
+                "url": f"https://example.com/{index}-{n}",
+                "title": f"Story {n}",
+                "search_run": workstation.name,
+            }
+            for n in range(29)
+        )
+        write_jsonl(workstation / "discovery_urls.jsonl", rows)
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_discovery(paths, None, 20, rounds=3)
@@ -262,10 +286,11 @@ def test_discovery_runs_independent_workers_and_deduplicates_urls(tmp_path, monk
     rows = list(__import__("tools.common.jsonl", fromlist=["read_jsonl"]).read_jsonl(paths.discovery))
     assert len(calls) == 60
     assert all(search for _, search in calls)
-    assert len(rows) == 21
+    # 1 shared URL + 20 workers * 29 unique = 581 unique across all rounds (same map each round)
+    assert len(rows) == 1 + 20 * 29
     summary = json.loads((paths.run / "discovery_summary.json").read_text(encoding="utf-8"))
-    assert summary["total_workers"] == 60 and summary["unique_urls"] == 21
-    assert all(len(list(read_jsonl(paths.run / f"discovery_round_{round}.jsonl"))) == 21 for round in (1, 2, 3))
+    assert summary["total_workers"] == 60 and summary["unique_urls"] == 1 + 20 * 29
+    assert all(len(list(read_jsonl(paths.run / f"discovery_round_{round}.jsonl"))) == 1 + 20 * 29 for round in (1, 2, 3))
 
 
 def test_discovery_respects_search_rounds_parameter(tmp_path, monkeypatch):
@@ -275,10 +300,7 @@ def test_discovery_respects_search_rounds_parameter(tmp_path, monkeypatch):
 
     def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         calls.append((workstation.name, search, _prompt))
-        index = workstation.name.rsplit("-", 1)[1]
-        write_jsonl(workstation / "discovery_urls.jsonl", [
-            {"url": f"https://example.com/{index}", "title": f"Story {index}", "search_run": workstation.name},
-        ])
+        write_jsonl(workstation / "discovery_urls.jsonl", _quota_discovery_rows(workstation))
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_discovery(paths, None, 5, rounds=1)
@@ -287,9 +309,9 @@ def test_discovery_respects_search_rounds_parameter(tmp_path, monkeypatch):
     assert len(calls) == 5
     assert all(search for _, search, _ in calls)
     assert all("第 1/1 轮" in prompt for _, _, prompt in calls)
-    assert len(rows) == 5
+    assert len(rows) == 5 * 30
     summary = json.loads((paths.run / "discovery_summary.json").read_text(encoding="utf-8"))
-    assert summary["rounds"] == 1 and summary["total_workers"] == 5 and summary["unique_urls"] == 5
+    assert summary["rounds"] == 1 and summary["total_workers"] == 5 and summary["unique_urls"] == 5 * 30
     assert (paths.run / "discovery_round_1.jsonl").exists()
     assert not (paths.run / "discovery_round_2.jsonl").exists()
 
@@ -301,11 +323,7 @@ def test_default_discovery_uses_seven_distinct_regional_workstations(tmp_path, m
 
     def fake_codex(workstation, prompt, _model, *, search=False, **_kwargs):
         prompts.append(prompt)
-        write_jsonl(workstation / "discovery_urls.jsonl", [{
-            "url": f"https://example.com/{workstation.name}",
-            "title": "Story",
-            "search_run": workstation.name,
-        }])
+        write_jsonl(workstation / "discovery_urls.jsonl", _quota_discovery_rows(workstation))
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_discovery(paths, None, DEFAULT_SEARCH_WORKERS, rounds=1)
@@ -333,37 +351,202 @@ def test_discovery_prompt_requires_30_to_40_urls_and_uses_search_timeout_policy(
     paths.run.mkdir(parents=True)
     calls = []
 
-    def fake_codex(workstation, prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+    def fake_codex(workstation, prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None, **_kwargs):
         calls.append({
             "search": search,
             "max_attempts": max_attempts,
             "timeout_seconds": timeout_seconds,
             "prompt": prompt,
         })
-        write_jsonl(workstation / "discovery_urls.jsonl", [
-            {"url": f"https://example.com/{workstation.name}", "title": "Story", "search_run": workstation.name},
-        ])
+        write_jsonl(workstation / "discovery_urls.jsonl", _quota_discovery_rows(workstation))
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_discovery(paths, None, 1, rounds=1)
     assert len(calls) == 1
     call = calls[0]
     assert call["search"] is True
-    assert call["max_attempts"] == 2
+    # The worker owns the retry so it can validate the URL artifact after each
+    # normal Codex exit; each individual CLI invocation runs once.
+    assert call["max_attempts"] == 1
     assert call["timeout_seconds"] == 600
     assert "至少提供 30 条" in call["prompt"]
     assert "最多 40 条" in call["prompt"]
     assert "边搜边落盘" in call["prompt"]
+    assert "活动注册、会议日程、课程/网络研讨会" in call["prompt"]
+    assert "公司/慈善机构注册查询页" in call["prompt"]
+    assert "宁可少于目标数量" not in call["prompt"]
+
+
+def test_discovery_empty_clean_exit_gets_one_model_continuation(tmp_path, monkeypatch):
+    """A clean under-quota exit receives one output-gate feedback call."""
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
+        calls.append(workstation.name)
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    with pytest.raises(ContractError, match="discovery produced no valid URLs"):
+        _run_discovery(paths, None, 1, rounds=1)
+
+    assert calls == ["round-1-worker-01", "round-1-worker-01"]
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(
+        row.get("empty_output")
+        and row.get("infra_retryable") is False
+        and row.get("model_continuation") is True
+        for row in failures
+    )
+
+
+def test_discovery_requires_min_urls_quota(tmp_path, monkeypatch):
+    """One URL is under-quota and must not be accepted as workstation success."""
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, **_kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            write_jsonl(workstation / "discovery_urls.jsonl", [
+                {"url": "https://example.com/only", "title": "Only", "search_run": workstation.name},
+            ])
+            return
+        existing = list(read_jsonl(workstation / "discovery_urls.jsonl"))
+        write_jsonl(workstation / "discovery_urls.jsonl", existing + [
+            {
+                "url": f"https://example.com/continued-{index}",
+                "title": f"Continued {index}",
+                "search_run": workstation.name,
+            }
+            for index in range(29)
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+
+    assert len(calls) == 2
+    assert "输出不足的明确续搜指令" in calls[1]
+    assert len(list(read_jsonl(paths.discovery))) == 30
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(
+        row.get("thin_output")
+        and row.get("url_rows") == 1
+        and row.get("model_continuation") is True
+        for row in failures
+    )
+
+
+def test_discovery_prompt_requires_in_session_continue_not_process_retry(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    prompts = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, persist_cli_output=False, attempt_label=None, **_kwargs):
+        prompts.append({"prompt": prompt, "persist": persist_cli_output, "label": attempt_label})
+        write_jsonl(workstation / "discovery_urls.jsonl", [
+            {
+                "url": f"https://example.com/story-{index}",
+                "title": f"Story {index}",
+                "search_run": workstation.name,
+            }
+            for index in range(30)
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+
+    assert len(prompts) == 1
+    assert prompts[0]["persist"] is True
+    assert prompts[0]["label"] == "attempt-1"
+    assert "本会话内" in prompts[0]["prompt"]
+    assert "不会因为你只写了 0 到 29 条就轻易重跑工位" in prompts[0]["prompt"]
+    assert len(list(read_jsonl(paths.discovery))) == 30
+
+
+def test_discovery_keeps_workstation_after_total_empty_failure(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
+        (workstation / "codex_attempt-1.stdout.txt").write_text("chat only, no file write", encoding="utf-8")
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    with pytest.raises(ContractError, match="discovery produced no valid URLs"):
+        _run_discovery(paths, None, 1, rounds=1)
+
+    workstation = paths.run / "discovery_workstations" / "round-1-worker-01"
+    assert workstation.exists()
+    assert (workstation / "discovery_urls.jsonl").exists()
+    assert (workstation / "codex_attempt-1.stdout.txt").read_text(encoding="utf-8") == "chat only, no file write"
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    # The output gate gets exactly one continuation call before terminal failure.
+    assert sum(1 for row in failures if row.get("empty_output")) == 2
+
+
+def test_discovery_staggers_worker_start(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
+        write_jsonl(workstation / "discovery_urls.jsonl", [
+            {
+                "url": f"https://example.com/{workstation.name}-{index}",
+                "title": f"Story {index}",
+                "search_run": workstation.name,
+            }
+            for index in range(30)
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline.DISCOVERY_WORKER_STAGGER_SECONDS", 15.0)
+    monkeypatch.setattr("tools.brief_pipeline.time.sleep", fake_sleep)
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 3, rounds=1)
+
+    # worker-01 has stagger 0 and should not sleep; only positive staggers call sleep
+    assert sorted(sleeps) == [15.0, 30.0]
+
+
+def test_codex_persists_cli_output_when_requested(tmp_path, monkeypatch):
+    class Process:
+        pid = 123
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "hello-stdout", "hello-stderr"
+
+    monkeypatch.setattr(
+        "tools.brief_pipeline.subprocess.Popen",
+        lambda command, **kwargs: Process(),
+    )
+    workstation = tmp_path / "ws"
+    workstation.mkdir()
+    _codex(workstation, "prompt", None, persist_cli_output=True, attempt_label="attempt-1")
+    assert (workstation / "codex_attempt-1.stdout.txt").read_text(encoding="utf-8") == "hello-stdout"
+    assert (workstation / "codex_attempt-1.stderr.txt").read_text(encoding="utf-8") == "hello-stderr"
+    meta = json.loads((workstation / "codex_attempt-1.meta.json").read_text(encoding="utf-8"))
+    assert meta["returncode"] == 0
+    assert meta["timed_out"] is False
+    assert meta["stdout_chars"] == len("hello-stdout")
 
 
 def test_discovery_partial_harvest_keeps_urls_when_codex_fails(tmp_path, monkeypatch):
     paths = Paths(tmp_path, "2026-07-08")
     paths.run.mkdir(parents=True)
 
-    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None, **_kwargs):
         write_jsonl(workstation / "discovery_urls.jsonl", [
-            {"url": "https://example.com/partial-a", "title": "A", "search_run": workstation.name},
-            {"url": "https://example.com/partial-b", "title": "B", "search_run": workstation.name},
+            {
+                "url": f"https://example.com/partial-{index}",
+                "title": f"P{index}",
+                "search_run": workstation.name,
+            }
+            for index in range(30)
         ])
         raise RuntimeError("timed out after 600s")
 
@@ -371,31 +554,162 @@ def test_discovery_partial_harvest_keeps_urls_when_codex_fails(tmp_path, monkeyp
     _run_discovery(paths, None, 1, rounds=1)
 
     rows = list(read_jsonl(paths.discovery))
-    assert {row["url"] for row in rows} == {
-        "https://example.com/partial-a",
-        "https://example.com/partial-b",
-    }
+    assert len(rows) == 30
     failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
     assert len(failures) == 1
     assert failures[0]["partial_harvest"] is True
-    assert failures[0]["harvested"] == 2
+    assert failures[0]["harvested"] == 30
     assert "RuntimeError" in failures[0]["error"]
+
+
+def test_discovery_infra_timeout_with_thin_output_retries_once(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, attempt_label=None, **_kwargs):
+        calls.append({"label": attempt_label, "infra_note": "基础设施故障" in prompt})
+        if len(calls) == 1:
+            write_jsonl(workstation / "discovery_urls.jsonl", [
+                {"url": "https://example.com/thin", "title": "Thin", "search_run": workstation.name},
+            ])
+            raise RuntimeError("timed out after 600s")
+        write_jsonl(workstation / "discovery_urls.jsonl", [
+            {
+                "url": f"https://example.com/ok-{index}",
+                "title": f"OK {index}",
+                "search_run": workstation.name,
+            }
+            for index in range(30)
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+
+    assert [c["label"] for c in calls] == ["attempt-1", "attempt-2"]
+    assert calls[1]["infra_note"] is True
+    assert len(list(read_jsonl(paths.discovery))) == 30
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(row.get("infra_retryable") is True and row.get("thin_output") for row in failures)
 
 
 def test_discovery_failure_without_urls_still_records_error(tmp_path, monkeypatch):
     paths = Paths(tmp_path, "2026-07-08")
     paths.run.mkdir(parents=True)
+    calls = []
 
-    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None):
+    def fake_codex(workstation, _prompt, _model, *, search=False, max_attempts=None, timeout_seconds=None, **_kwargs):
+        calls.append(workstation.name)
         raise RuntimeError("codex boom")
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     with pytest.raises(ContractError, match="discovery produced no valid URLs"):
         _run_discovery(paths, None, 1, rounds=1)
+    # Non-infra errors do not get a casual second process attempt.
+    assert calls == ["round-1-worker-01"]
     failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
-    assert len(failures) == 1
-    assert failures[0].get("partial_harvest") is not True
-    assert "codex boom" in failures[0]["error"]
+    assert any(row.get("empty_output") and row.get("attempt") == 1 and "codex boom" in str(row.get("error")) for row in failures)
+    assert any("codex boom" in str(row.get("error")) and row.get("partial_harvest") is not True for row in failures)
+    assert any(row.get("infra_retryable") is False for row in failures)
+
+
+def test_discovery_retries_after_timeout_with_zero_urls(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, attempt_label=None, **_kwargs):
+        calls.append(attempt_label)
+        if len(calls) == 1:
+            raise RuntimeError("timed out after 600s")
+        write_jsonl(workstation / "discovery_urls.jsonl", _quota_discovery_rows(workstation))
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    _run_discovery(paths, None, 1, rounds=1)
+    assert calls == ["attempt-1", "attempt-2"]
+    assert len(list(read_jsonl(paths.discovery))) == 30
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(row.get("infra_retryable") is True and row.get("empty_output") for row in failures)
+
+
+def test_discovery_effort_stats_prefers_attempts_file_then_stderr(tmp_path):
+    from tools.brief_pipeline import _discovery_effort_stats
+
+    workstation = tmp_path / "ws"
+    workstation.mkdir()
+    write_jsonl(workstation / "discovery_attempts.jsonl", [
+        {"query": "q1", "kept": 0, "rejected_count": 3},
+        {"query": "q2", "kept": 1, "rejected_count": 0},
+    ])
+    (workstation / "codex_attempt-1.stderr.txt").write_text(
+        "web search: a\nweb search: b\nweb search: c\nweb search: d\n",
+        encoding="utf-8",
+    )
+    stats = _discovery_effort_stats(workstation, "attempt-1")
+    assert stats["search_count"] == 2
+    assert stats["search_count_source"] == "attempts_file"
+
+    (workstation / "discovery_attempts.jsonl").write_text("", encoding="utf-8")
+    stats = _discovery_effort_stats(workstation, "attempt-1")
+    assert stats["search_count"] == 4
+    assert stats["search_count_source"] == "stderr_web_search"
+
+
+def test_discovery_early_stop_gets_model_continuation(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, attempt_label=None, **_kwargs):
+        calls.append({
+            "label": attempt_label,
+            "must_continue": "排除噪音页不是终点" in prompt or "换 query 继续" in prompt,
+            "continuation": "输出不足的明确续搜指令" in prompt,
+        })
+        # Too few searches + zero URLs => early_stop diagnostic only
+        write_jsonl(workstation / "discovery_attempts.jsonl", [
+            {"query": "only-one", "kept": 0, "rejected_count": 5},
+        ])
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    monkeypatch.setattr("tools.brief_pipeline.DISCOVERY_MIN_SEARCH_ATTEMPTS", 10)
+    with pytest.raises(ContractError, match="discovery produced no valid URLs"):
+        _run_discovery(paths, None, 1, rounds=1)
+
+    assert [c["label"] for c in calls] == ["attempt-1", "attempt-2"]
+    assert calls[0]["must_continue"] is True
+    assert calls[1]["continuation"] is True
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(
+        row.get("early_stop") is True
+        and row.get("attempt") == 1
+        and row.get("infra_retryable") is False
+        and row.get("model_continuation") is True
+        for row in failures
+    )
+
+
+def test_discovery_empty_with_enough_searches_gets_model_continuation(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    calls = []
+
+    def fake_codex(workstation, prompt, _model, *, search=False, attempt_label=None, **_kwargs):
+        calls.append(attempt_label)
+        write_jsonl(
+            workstation / "discovery_attempts.jsonl",
+            [{"query": f"q{i}", "kept": 0, "rejected_count": 2} for i in range(12)],
+        )
+        return
+
+    monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
+    monkeypatch.setattr("tools.brief_pipeline.DISCOVERY_MIN_SEARCH_ATTEMPTS", 10)
+    with pytest.raises(ContractError, match="produced no valid URLs|need >="):
+        _run_discovery(paths, None, 1, rounds=1)
+    assert calls == ["attempt-1", "attempt-2"]
+    failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
+    assert any(row.get("empty_output") and row.get("early_stop") is False and row.get("attempt") == 1 for row in failures)
+    assert any("keep searching in-session" in str(row.get("error") or "") or row.get("empty_output") for row in failures)
 
 
 def test_codex_places_live_search_before_exec(tmp_path, monkeypatch):
@@ -410,6 +724,25 @@ def test_codex_places_live_search_before_exec(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.brief_pipeline.subprocess.Popen", lambda command, **kwargs: calls.append(command) or Process())
     _codex(tmp_path, "search", "gpt-5.4", search=True)
     assert calls[0][:3] == ["codex", "--search", "exec"]
+    assert "-c" in calls[0]
+    config_value = calls[0][calls[0].index("-c") + 1]
+    assert 'name="agent-reach"' in config_value
+    assert "enabled=false" in config_value
+
+
+def test_codex_can_skip_skill_disable_via_env(tmp_path, monkeypatch):
+    calls = []
+    class Process:
+        pid = 123
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+    monkeypatch.setenv("FOI_CODEX_DISABLED_SKILLS", "none")
+    monkeypatch.setattr("tools.brief_pipeline.subprocess.Popen", lambda command, **kwargs: calls.append(command) or Process())
+    _codex(tmp_path, "search", "gpt-5.4", search=True)
+    assert "-c" not in calls[0]
 
 
 def test_codex_timeout_terminates_process_group_before_retry(tmp_path, monkeypatch):
@@ -501,17 +834,18 @@ def test_discovery_isolates_one_worker_failure(tmp_path, monkeypatch):
         calls.append(workstation.name)
         if workstation.name.endswith("01"):
             raise RuntimeError("worker-01 exploded")
-        write_jsonl(workstation / "discovery_urls.jsonl", [
-            {"url": f"https://example.com/{workstation.name}", "title": workstation.name, "search_run": workstation.name},
-        ])
+        write_jsonl(workstation / "discovery_urls.jsonl", _quota_discovery_rows(workstation))
 
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _run_discovery(paths, None, 3, rounds=1)
     rows = list(read_jsonl(paths.discovery))
-    assert len(rows) == 2
+    assert len(rows) == 60
     failures = list(read_jsonl(paths.run / "discovery_failures.jsonl"))
     assert any("worker-01" in str(row.get("search_run")) for row in failures)
-    assert len(calls) == 3
+    # Non-infra worker explosions do not get a casual second process attempt.
+    assert calls.count("round-1-worker-01") == 1
+    assert calls.count("round-1-worker-02") == 1
+    assert calls.count("round-1-worker-03") == 1
 
 
 def test_fetch_caches_raw_http_html_by_stable_url_id(tmp_path, monkeypatch):
@@ -545,17 +879,19 @@ def test_single_article_writing_retries_a_display_format_error(tmp_path, monkeyp
             )
             return
         title = "短标题" if len(calls) == 1 else "测" * 18
+        commentary = ["评"] if len(calls) == 1 else ["评" * 110, "论" * 110]
         write_jsonl(workstation / "detail_briefs.jsonl", [{
             "status": "ok", "item_id": "article_1", "title_zh": title, "quicklook_zh": "快" * 150,
             "keywords": ["投资与配置动向", "投资配置", "财富管理"],
             "paragraphs": [{"zh": "中文正文。", "original": "English body."}],
-            "commentary_zh": ["评" * 110, "论" * 110],
+            "commentary_zh": commentary,
             "source": {"name": "example.com", "url": "https://example.com/story"},
         }])
     monkeypatch.setattr("tools.brief_pipeline._codex", fake_codex)
     _article, detail, error = _write_one(tmp_path, article, skill, None, 1)
     assert error is None and detail["title_zh"] == "测" * 18 and len(calls) == 3
-    assert "title_zh：当前 3 个汉字；合格范围 18-34；至少增加 15 个汉字" in calls[1]
+    assert "结构自检" in calls[1]
+    assert "合格范围" not in calls[1]
 
 
 def test_translation_fidelity_rejects_editorial_rewrite(tmp_path, monkeypatch):
@@ -619,7 +955,7 @@ def test_writing_retries_after_translation_audit_rejects_rewrite(tmp_path, monke
     assert "逐段重译，不得新增原文没有的事实" in retry_prompt
 
 
-def test_writing_retry_feedback_reports_actual_cjk_counts_and_safe_targets(tmp_path):
+def test_writing_retry_feedback_reports_structural_guidance_without_length_targets(tmp_path):
     from tools.brief_pipeline import _writing_retry_feedback
 
     output = tmp_path / "detail_briefs.jsonl"
@@ -633,11 +969,10 @@ def test_writing_retry_feedback_reports_actual_cjk_counts_and_safe_targets(tmp_p
 
     feedback = _writing_retry_feedback(output, "schema validation failed")
 
-    assert "title_zh：当前 17 个汉字；合格范围 18-34；至少增加 1 个汉字" in feedback
-    assert "quicklook_zh：当前 149 个汉字；合格范围 150-230；至少增加 1 个汉字" in feedback
-    assert "commentary_zh[0]：当前 109 个汉字；合格范围 110-180；至少增加 1 个汉字" in feedback
-    assert "commentary_zh[1]：当前 181 个汉字；合格范围 110-180；至少减少 1 个汉字" in feedback
-    assert "安全目标：标题 22-30、快览 170-210、两段评论各 125-165 个汉字。" in feedback
+    assert "结构自检" in feedback
+    assert "字段类型、单段/两段结构" in feedback
+    assert "合格范围" not in feedback
+    assert "安全目标" not in feedback
 
 
 def test_detail_brief_accepts_variable_keyword_count(tmp_path):
@@ -654,6 +989,39 @@ def test_detail_brief_accepts_variable_keyword_count(tmp_path):
     assert _load_detail_briefs(path)["article_1"]["keywords"][-1] == "AI"
 
 
+def test_detail_brief_format_does_not_impose_chinese_length_limits():
+    from tools.sync_feishu_detail_docs import DetailBriefModel
+
+    brief = {
+        "status": "ok", "item_id": "article_1", "title_zh": "短",
+        "quicklook_zh": "快览", "keywords": ["投资与配置动向", "投资配置"],
+        "paragraphs": [{"zh": "正文", "original": "Body"}],
+        "commentary_zh": ["评", "论"],
+        "source": {"name": "example.com", "url": "https://example.com/story"},
+        "cover_anchors": [],
+    }
+
+    assert DetailBriefModel.model_validate(brief).title_zh == "短"
+
+
+def test_detail_brief_format_still_rejects_line_breaks_in_single_paragraph_fields():
+    from tools.sync_feishu_detail_docs import DetailBriefModel
+
+    base = {
+        "status": "ok", "item_id": "article_1", "title_zh": "短",
+        "quicklook_zh": "快览", "keywords": ["投资与配置动向", "投资配置"],
+        "paragraphs": [{"zh": "正文", "original": "Body"}],
+        "commentary_zh": ["评", "论"],
+        "source": {"name": "example.com", "url": "https://example.com/story"},
+        "cover_anchors": [],
+    }
+
+    with pytest.raises(ValueError, match="quicklook_zh must be one paragraph"):
+        DetailBriefModel.model_validate({**base, "quicklook_zh": "快\n览"})
+    with pytest.raises(ValueError, match="commentary paragraphs must not contain line breaks"):
+        DetailBriefModel.model_validate({**base, "commentary_zh": ["评\n论", "论"]})
+
+
 def test_writing_prompt_contains_schema_and_few_shot():
     from tools.brief_pipeline import _writing_prompt
 
@@ -661,6 +1029,38 @@ def test_writing_prompt_contains_schema_and_few_shot():
     assert "顶层字段必须且只能是" in prompt
     assert '"status":"ok"' in prompt
     assert "禁止输出 Markdown" in prompt
+
+
+def test_run_can_stop_cleanly_after_review(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_discovery(_paths, _model, _workers, _rounds):
+        calls.append("discovery")
+
+    def fake_fetch(_paths):
+        calls.append("fetch")
+
+    def fake_review(_paths, _model):
+        calls.append("review")
+
+    monkeypatch.setattr("tools.brief_pipeline._run_discovery", fake_discovery)
+    monkeypatch.setattr("tools.brief_pipeline._run_fetch", fake_fetch)
+    monkeypatch.setattr("tools.brief_pipeline._run_review", fake_review)
+    monkeypatch.setattr("tools.brief_pipeline._run_writing", lambda *_args: pytest.fail("writing must not run"))
+
+    result = run("2026-07-08", workspace=tmp_path, stop_after="review")
+
+    assert calls == ["discovery", "fetch", "review"]
+    assert result["state"] == "partial"
+    assert result["stages"] == {
+        "discovery": True,
+        "fetch": True,
+        "review": True,
+        "writing": False,
+        "dedupe": False,
+        "structure": False,
+        "publish": False,
+    }
 
 
 def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
@@ -676,7 +1076,18 @@ def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
     def fake_codex(workstation, _prompt, _model, *, search=False, **_kwargs):
         if search:
             calls["search"] += 1
-            write_jsonl(workstation / "discovery_urls.jsonl", [{"url": source, "title": "Story", "search_run": workstation.name}])
+            write_jsonl(
+                workstation / "discovery_urls.jsonl",
+                [{"url": source, "title": "Story", "search_run": workstation.name}]
+                + [
+                    {
+                        "url": f"{source}?w={workstation.name}&i={index}",
+                        "title": f"Story {index}",
+                        "search_run": workstation.name,
+                    }
+                    for index in range(29)
+                ],
+            )
         elif workstation.parent.name == "review_workstation":
             calls["review"] += 1
             write_jsonl(workstation / "reviewed_articles.jsonl", [{
@@ -747,6 +1158,38 @@ def test_run_reaches_publish_through_the_seven_stages(tmp_path, monkeypatch):
     assert calls["publish"] == 1
 
 
+def test_stage_rerun_can_start_from_review(tmp_path):
+    paths = Paths(tmp_path, "2026-07-08")
+    paths.run.mkdir(parents=True)
+    paths.state.write_text(json.dumps({
+        "date": paths.date,
+        "stages": {
+            "discovery": True, "fetch": True, "review": True, "writing": True,
+            "dedupe": True, "structure": True, "publish": False,
+        },
+    }), encoding="utf-8")
+    paths.reviewed.write_text('{"item_id":"old","source_url":"https://example.com/a"}\n', encoding="utf-8")
+    (paths.run / "review_rejections.jsonl").write_text(
+        '{"source_url":"https://example.com/b","reason":"reject_date"}\n',
+        encoding="utf-8",
+    )
+    paths.details.write_text('{"item_id":"old"}\n', encoding="utf-8")
+
+    state = prepare_stage_rerun(paths, "review", request_token="review-request-1")
+
+    assert state["stages"] == {
+        "discovery": True, "fetch": True, "review": False, "writing": False,
+        "dedupe": False, "structure": False, "publish": False,
+    }
+    assert not paths.reviewed.exists()
+    assert not (paths.run / "review_rejections.jsonl").exists()
+    assert not paths.details.exists()
+    backup = paths.run / state["rerun_history"][0]["backup_dir"]
+    assert (backup / "reviewed_articles.jsonl").exists()
+    assert (backup / "review_rejections.jsonl").exists()
+    assert (backup / "detail_briefs.jsonl").exists()
+
+
 def test_stage_rerun_invalidates_downstream_and_is_idempotent(tmp_path):
     paths = Paths(tmp_path, "2026-07-08")
     paths.run.mkdir(parents=True)
@@ -762,6 +1205,10 @@ def test_stage_rerun_invalidates_downstream_and_is_idempotent(tmp_path):
     paths.structures.write_text('{"item_id":"old","events":[]}\n', encoding="utf-8")
     ledger = paths.run / "published.jsonl"
     ledger.write_text('{"item_id":"old","detail_doc_url":"https://example.com/doc"}\n', encoding="utf-8")
+    receipts = paths.run / "publish_receipts.jsonl"
+    receipts.write_text('{"item_id":"old","status":"done"}\n', encoding="utf-8")
+    reconciliation = paths.run / "publish_reconciliation.json"
+    reconciliation.write_text('{"status":"completed","deleted_record_ids":[]}\n', encoding="utf-8")
 
     state = prepare_stage_rerun(paths, "writing", request_token="request-1")
 
@@ -778,6 +1225,9 @@ def test_stage_rerun_invalidates_downstream_and_is_idempotent(tmp_path):
     assert (backup / "dedupe_decisions.json").exists()
     assert (backup / "event_structures.jsonl").exists()
     assert (backup / "published.jsonl").exists()
+    assert receipts.exists()
+    assert not reconciliation.exists()
+    assert (backup / "publish_reconciliation.json").exists()
 
     paths.details.write_text('{"item_id":"partial-retry"}\n', encoding="utf-8")
     repeated = prepare_stage_rerun(paths, "writing", request_token="request-1")
@@ -811,6 +1261,8 @@ def test_published_date_can_rerun_publish_without_removing_ledger(tmp_path, monk
     }), encoding="utf-8")
     ledger = paths.run / "published.jsonl"
     ledger.write_text('{"item_id":"old","detail_doc_url":"https://example.com/doc"}\n', encoding="utf-8")
+    receipts = paths.run / "publish_receipts.jsonl"
+    receipts.write_text('{"item_id":"old","status":"done"}\n', encoding="utf-8")
     calls = []
     monkeypatch.setattr("tools.brief_pipeline.publish", lambda run_dir: calls.append(run_dir) or {"items": 1})
 
@@ -821,6 +1273,7 @@ def test_published_date_can_rerun_publish_without_removing_ledger(tmp_path, monk
     assert result["stages"]["publish"] is True
     assert calls == [paths.run]
     assert ledger.exists()
+    assert receipts.exists()
     backup = paths.run / "rerun_backups" / f"publish_{stable_id('request', 'publish-request')}"
     assert (backup / "published.jsonl").exists()
 

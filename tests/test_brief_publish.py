@@ -6,7 +6,7 @@ from tools.brief_publish import (
     _record_id_from_response, canonical_source_url, ensure_daily_detail_folder,
     ensure_daily_gallery_view, publish,
 )
-from tools.common.jsonl import write_jsonl
+from tools.common.jsonl import read_jsonl, write_jsonl
 from tools.sync_feishu_detail_docs import _load_detail_briefs, render_single_brief_xml
 
 
@@ -89,10 +89,14 @@ def _month_and_index_tables():
 
 
 def _month_table_fields():
-    return {"data": {"fields": [{"name": name, "id": name} for name in (
+    names = (
         "标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL",
         "发布日期", "封面", "内容形态", "严格日期已核", "是否敏感", "可统计事件",
-    )]}}
+    )
+    return {"data": {"fields": [
+        {"name": name, "id": name, **({"type": "attachment"} if name == "封面" else {})}
+        for name in names
+    ]}}
 
 
 def test_family_wealth_report_slug_is_reduced_to_stable_id_url():
@@ -120,6 +124,69 @@ def test_monthly_used_commons_titles_include_prior_daily_publish_and_backfill(tm
 def test_markdown_url_from_feishu_is_normalized_before_matching():
     value = "[https://example.com/story](https://example.com/story)"
     assert canonical_source_url(value) == "https://example.com/story"
+
+
+def test_remote_source_index_includes_existing_detail_doc_url(monkeypatch):
+    from tools.brief_publish import _remote_by_source_url
+
+    monkeypatch.setattr(
+        "tools.brief_publish._field_id_by_name",
+        lambda _base, _table, name: {"原文URL": "source", "详情文档": "detail"}[name],
+    )
+    monkeypatch.setattr("tools.brief_publish._lark", lambda _args: {"data": {
+        "data": [["https://example.com/story", "https://feishu/docx/existing", []]],
+        "field_id_list": ["source", "detail", "cover"],
+        "record_id_list": ["record-1"],
+        "has_more": False,
+    }})
+
+    assert _remote_by_source_url("base", "table", cover_field_id="cover") == {
+        "https://example.com/story": {
+            "record_id": "record-1", "has_cover": False, "cover_count": 0,
+            "detail_doc_url": "https://feishu/docx/existing",
+        },
+    }
+
+
+def test_publish_reuses_remote_detail_doc_when_fresh_ledger_is_missing(tmp_path, monkeypatch):
+    run = tmp_path / "data" / "daily_brief" / "2026-07-08"
+    run.mkdir(parents=True)
+    url = "https://example.com/story"
+    _seed_run(run, url)
+    _env(monkeypatch)
+    calls = []
+    monkeypatch.setattr("tools.brief_publish.ensure_monthly_news_table", lambda *_args, **_kwargs: {
+        "table_id": "table", "name": "资讯-26-07", "created": False,
+    })
+    monkeypatch.setattr("tools.brief_publish.resolve_cover_field_id", lambda *_args: "cover")
+    monkeypatch.setattr("tools.brief_publish.resolve_global_article_index_table", lambda *_args: "global")
+    monkeypatch.setattr("tools.brief_publish._load_global_article_index", lambda *_args: {})
+    monkeypatch.setattr("tools.brief_publish.ensure_daily_detail_folder", lambda *_args: {
+        "node_token": "folder", "title": "2026.07.08", "created": False,
+    })
+    monkeypatch.setattr("tools.brief_publish.reconcile_daily_remote_records", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("tools.brief_publish._remote_by_source_url", lambda *_args, **_kwargs: {
+        url: {"record_id": "news-1", "has_cover": True, "detail_doc_url": "https://feishu/docx/existing"},
+    })
+    monkeypatch.setattr("tools.brief_publish._load_entity_index", lambda *_args: {})
+    monkeypatch.setattr("tools.brief_publish._load_event_index", lambda *_args: {})
+    monkeypatch.setattr("tools.brief_publish._monthly_used_commons_titles", lambda *_args: set())
+    monkeypatch.setattr("tools.brief_publish._sync_global_article", lambda *_args, **_kwargs: "global-1")
+    monkeypatch.setattr("tools.brief_publish._ensure_cover", lambda *_args, **_kwargs: {"strategy": "existing"})
+    monkeypatch.setattr("tools.brief_publish._publish_structure_rows", lambda *_args, **_kwargs: {
+        "created_entities": 0, "reused_entities": 0, "created_events": 0, "updated_events": 0,
+        "event_record_ids": [], "entity_record_ids": [],
+    })
+    monkeypatch.setattr("tools.brief_publish._validate_published_day", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("tools.brief_publish.ensure_daily_gallery_view", lambda *_args: {"view_id": "view", "name": "7/8"})
+    monkeypatch.setattr("tools.brief_publish._lark", lambda args: calls.append(args) or {"data": {"record": {"record_id": "news-1"}}})
+
+    stats = publish(run)
+
+    assert stats["created_docs"] == 0
+    assert stats["updated_docs"] == 1
+    assert any(args[:2] == ["docs", "+update"] for args in calls)
+    assert not any(args[:2] == ["docs", "+create"] for args in calls)
 
 
 def test_global_index_analytics_reuses_approved_labels_and_normalizes_regions():
@@ -203,6 +270,11 @@ def test_publish_writes_fixed_doc_and_public_base_row(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.brief_publish._ensure_cover", lambda *args, **kwargs: {"strategy": "none"})
     stats = publish(run)
     assert validation[0][1]["expected_urls"] == {url}
+    receipt = next(read_jsonl(run / "publish_receipts.jsonl"))
+    assert receipt["item_id"] == "article_1"
+    assert receipt["detail_doc_url"] == "https://feishu/docx/a"
+    assert receipt["feishu_record_id"] == "news1"
+    assert receipt["status"] == "done"
     assert stats == {
         "items": 1, "created_docs": 1, "updated_docs": 0, "created_rows": 1, "updated_rows": 0,
         "created_entities": 2, "reused_entities": 0, "created_events": 1, "updated_events": 0,
@@ -308,18 +380,99 @@ def test_ensure_cover_reuses_dedupe_cached_image_without_downloading(tmp_path, m
 
     assert result == {"strategy": "cached"}
     assert uploads and uploads[0][0][4] == cached
-    assert uploads[0][1]["existing_attachments"] == []
+    assert uploads[0][1].get("existing_attachments") in ([], None)
+
+
+def test_ensure_cover_skips_commons_resolution_timeout(tmp_path, monkeypatch):
+    from tools.brief_cover import CoverDownloadError
+    from tools.brief_publish import _ensure_cover
+
+    monkeypatch.setattr(
+        "tools.brief_publish.download_resolved_cover",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            CoverDownloadError("Wikimedia Commons cover resolution exceeded 90s")
+        ),
+    )
+    monkeypatch.setattr("tools.brief_publish._record_cover_attachments", lambda *a, **k: [])
+    monkeypatch.setattr("tools.brief_publish._remove_cover_tokens", lambda *a, **k: None)
+
+    result = _ensure_cover(
+        tmp_path / "2026-05-09", "article_1", "record-1", "https://example.com/story",
+        "投资与配置动向", [], [], None, False, "base", "table", set(),
+        cover_field_id="cover-field",
+    )
+
+    assert result == {
+        "strategy": "skipped_commons_timeout",
+        "reason": "Wikimedia Commons cover resolution exceeded 90s",
+    }
+
+
+def test_ensure_cover_skips_when_no_cover_source_is_usable(tmp_path, monkeypatch):
+    from tools.brief_publish import _ensure_cover
+
+    monkeypatch.setattr(
+        "tools.brief_publish.download_resolved_cover",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            ValueError("no usable original or Wikimedia Commons cover")
+        ),
+    )
+    monkeypatch.setattr("tools.brief_publish._record_cover_attachments", lambda *a, **k: [])
+    monkeypatch.setattr("tools.brief_publish._remove_cover_tokens", lambda *a, **k: None)
+
+    result = _ensure_cover(
+        tmp_path / "2026-05-09", "article_1", "record-1", "https://example.com/story",
+        "投资与配置动向", [], [], None, False, "base", "table", set(),
+        cover_field_id="cover-field",
+    )
+
+    assert result == {
+        "strategy": "skipped_no_usable_cover",
+        "reason": "no usable original or Wikimedia Commons cover",
+    }
+
+
+def test_ensure_cover_soft_skips_other_download_timeouts(tmp_path, monkeypatch):
+    from tools.brief_cover import CoverDownloadError
+    from tools.brief_publish import _ensure_cover
+
+    monkeypatch.setattr(
+        "tools.brief_publish.download_resolved_cover",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            CoverDownloadError("cover download exceeded 25s")
+        ),
+    )
+    monkeypatch.setattr("tools.brief_publish._record_cover_attachments", lambda *a, **k: [{"file_token": "stale"}])
+    removed = []
+    monkeypatch.setattr(
+        "tools.brief_publish._remove_cover_tokens",
+        lambda *args, **kwargs: removed.extend(args[4] if len(args) > 4 else []),
+    )
+
+    result = _ensure_cover(
+        tmp_path / "2026-05-09", "article_1", "record-1", "https://example.com/story",
+        "投资与配置动向", [], [], None, False, "base", "table", set(),
+        cover_field_id="cover-field",
+    )
+
+    assert result["strategy"] == "skipped_cover_error"
+    assert "cover download exceeded 25s" in result["reason"]
+    assert "cover upload failed" in result["reason"]
+    assert removed == ["stale"]
 
 
 def test_replace_cover_keeps_only_the_new_attachment(monkeypatch, tmp_path):
     from tools.brief_publish import _replace_cover_attachment
 
     calls = []
-    before = [{"file_token": "old"}]
-    after_upload = [{"file_token": "old"}, {"file_token": "new"}]
-    after_cleanup = [{"file_token": "new"}]
-    snapshots = iter([after_upload, after_cleanup])
+    # clear-then-upload: before -> empty after clear -> single after upload
+    snapshots = iter([
+        [{"file_token": "old"}],
+        [],
+        [{"file_token": "new"}],
+    ])
 
+    monkeypatch.setattr("tools.brief_publish.time.sleep", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         "tools.brief_publish._record_cover_attachments",
         lambda *args, **kwargs: next(snapshots),
@@ -333,11 +486,77 @@ def test_replace_cover_keeps_only_the_new_attachment(monkeypatch, tmp_path):
 
     _replace_cover_attachment(
         "base", "table", "record", "cover-field", image,
-        existing_attachments=before,
+        existing_attachments=[{"file_token": "old"}],
+        poll_attempts=2, poll_sleep_s=0,
     )
 
     remove = next(args for args in calls if args[:2] == ["base", "+record-remove-attachment"])
     assert remove[remove.index("--file-token") + 1] == "old"
+    assert any(args[:2] == ["base", "+record-upload-attachment"] for args in calls)
+
+
+def test_replace_cover_cleans_stale_remote_when_existing_list_empty(monkeypatch, tmp_path):
+    """Publish used to pass existing_attachments=[] and leave count=2."""
+    from tools.brief_publish import _replace_cover_attachment
+
+    calls = []
+    snapshots = iter([
+        [{"file_token": "stale"}],
+        [],
+        [{"file_token": "fresh"}],
+    ])
+
+    monkeypatch.setattr("tools.brief_publish.time.sleep", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "tools.brief_publish._record_cover_attachments",
+        lambda *args, **kwargs: next(snapshots),
+    )
+    monkeypatch.setattr(
+        "tools.brief_publish._lark",
+        lambda args: calls.append(args) or {"ok": True},
+    )
+    image = tmp_path / "fresh.jpg"
+    image.write_bytes(b"fresh image")
+
+    _replace_cover_attachment(
+        "base", "table", "record", "cover-field", image,
+        existing_attachments=[],
+        poll_attempts=2, poll_sleep_s=0,
+    )
+
+    remove = next(args for args in calls if args[:2] == ["base", "+record-remove-attachment"])
+    assert remove[remove.index("--file-token") + 1] == "stale"
+
+
+def test_replace_cover_post_upload_trims_to_single_attachment(monkeypatch, tmp_path):
+    from tools.brief_publish import _replace_cover_attachment
+
+    calls = []
+    snapshots = iter([
+        [],  # before (empty cell)
+        [{"file_token": "a"}, {"file_token": "b"}],  # after upload poll 1
+        [{"file_token": "a"}, {"file_token": "b"}],  # after upload poll 2 -> still multi
+        [{"file_token": "b"}],  # after trim poll
+    ])
+    monkeypatch.setattr("tools.brief_publish.time.sleep", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "tools.brief_publish._record_cover_attachments",
+        lambda *args, **kwargs: next(snapshots),
+    )
+    monkeypatch.setattr(
+        "tools.brief_publish._lark",
+        lambda args: calls.append(args) or {"ok": True},
+    )
+    image = tmp_path / "img.jpg"
+    image.write_bytes(b"img")
+    _replace_cover_attachment(
+        "base", "table", "record", "cover-field", image,
+        existing_attachments=None,
+        poll_attempts=2, poll_sleep_s=0,
+    )
+    removes = [args for args in calls if args[:2] == ["base", "+record-remove-attachment"]]
+    assert removes
+    assert "a" in removes[-1]
 
 
 def test_record_cover_attachments_decodes_lark_columnar_record_get(monkeypatch):
@@ -398,6 +617,67 @@ def test_validate_published_day_accepts_exact_unique_single_cover_records(monkey
         "base", "table", "cover-field", "2026-07-28",
         expected_urls={"https://example.com/one", "https://example.com/two"},
     )
+
+
+def test_validate_published_day_allows_only_explicit_commons_timeout_cover_gap(monkeypatch):
+    from tools.brief_publish import _validate_published_day
+
+    monkeypatch.setattr("tools.brief_publish._daily_remote_records", lambda *args, **kwargs: [
+        {"record_id": "coverless", "url": "https://example.com/coverless", "cover": []},
+        {"record_id": "covered", "url": "https://example.com/covered", "cover": [{"file_token": "a"}]},
+    ])
+    monkeypatch.setattr("tools.brief_publish._attachment_sha256", lambda *args, **kwargs: "hash-a")
+
+    _validate_published_day(
+        "base", "table", "cover-field", "2026-07-28",
+        expected_urls={"https://example.com/coverless", "https://example.com/covered"},
+        allowed_missing_cover_record_ids={"coverless"},
+    )
+
+
+def test_reconcile_daily_remote_records_deletes_only_stale_urls_and_writes_snapshot(tmp_path, monkeypatch):
+    from tools.brief_publish import reconcile_daily_remote_records
+
+    rows = [
+        {"record_id": "keep", "url": "https://example.com/keep", "cover": []},
+        {
+            "record_id": "stale", "url": "https://example.com/stale", "cover": [{"file_token": "old"}],
+            "detail_doc_url": "https://feishu.cn/docx/staledoc",
+        },
+        {"record_id": "other-day", "url": "https://example.com/other", "cover": []},
+    ]
+    calls = []
+    monkeypatch.setattr("tools.brief_publish._daily_remote_records", lambda *args, **kwargs: rows[:2])
+    monkeypatch.setattr("tools.brief_publish._wiki_space_id", lambda *_args: "space")
+    monkeypatch.setattr("tools.brief_publish._list_wiki_children", lambda *_args: [{
+        "node_token": "stale-node", "obj_token": "staledoc", "obj_type": "docx",
+    }])
+    monkeypatch.setattr("tools.brief_publish._lark", lambda args: calls.append(args) or {"ok": True})
+
+    result = reconcile_daily_remote_records(
+        tmp_path, "base", "table", "cover-field", "2026-07-29",
+        expected_urls={"https://example.com/keep"},
+        date_folder_node_token="date-folder",
+    )
+
+    assert result == {"date": "2026-07-29", "stale": 1, "deleted": 1}
+    assert calls == [
+        [
+            "wiki", "+node-delete", "--as", "user", "--space-id", "space",
+            "--node-token", "stale-node", "--obj-type", "wiki", "--yes", "--format", "json",
+        ],
+        [
+            "base", "+record-delete", "--as", "user", "--base-token", "base",
+            "--table-id", "table", "--record-id", "stale", "--yes", "--format", "json",
+        ],
+    ]
+    snapshot = json.loads((tmp_path / "publish_reconciliation.json").read_text())
+    assert snapshot["stale_records"] == [{
+        "record_id": "stale", "url": "https://example.com/stale", "cover": [{"file_token": "old"}],
+        "detail_doc_url": "https://feishu.cn/docx/staledoc", "detail_doc_node_token": "stale-node",
+    }]
+    assert snapshot["deleted_record_ids"] == ["stale"]
+    assert snapshot["deleted_detail_doc_node_tokens"] == ["stale-node"]
 
 
 def test_daily_gallery_reuses_existing_gallery_view(monkeypatch):
@@ -612,3 +892,64 @@ def test_cover_backfill_normalizes_markdown_url_before_finding_detail_anchors(mo
     brief_cover_backfill.backfill_daily_covers("2026-07-19", workspace=tmp_path)
 
     assert calls[0]["content_anchors"] == ["Example Corporation"]
+
+
+def test_detail_doc_url_strips_markdown_link():
+    from tools.brief_publish import _detail_doc_url
+
+    raw = "[https://cvq.feishu.cn/docx/ABC123](https://cvq.feishu.cn/docx/ABC123)"
+    assert _detail_doc_url(raw) == "https://cvq.feishu.cn/docx/ABC123"
+    assert _detail_doc_url("https://cvq.feishu.cn/docx/ABC123") == "https://cvq.feishu.cn/docx/ABC123"
+
+
+def test_publish_recreates_doc_when_update_hits_invalid_document_id(tmp_path, monkeypatch):
+    run = tmp_path / "data" / "daily_brief" / "2026-07-08"
+    run.mkdir(parents=True)
+    url = "https://example.com/story"
+    _seed_run(run, url)
+    _env(monkeypatch)
+    calls = []
+    monkeypatch.setattr("tools.brief_publish.ensure_monthly_news_table", lambda *_a, **_k: {
+        "table_id": "table", "name": "资讯-26-07", "created": False,
+    })
+    monkeypatch.setattr("tools.brief_publish.resolve_cover_field_id", lambda *_a: "cover")
+    monkeypatch.setattr("tools.brief_publish.resolve_global_article_index_table", lambda *_a: "global")
+    monkeypatch.setattr("tools.brief_publish._load_global_article_index", lambda *_a: {})
+    monkeypatch.setattr("tools.brief_publish.ensure_daily_detail_folder", lambda *_a: {
+        "node_token": "folder", "title": "2026.07.08", "created": False,
+    })
+    monkeypatch.setattr("tools.brief_publish.reconcile_daily_remote_records", lambda *_a, **_k: {})
+    monkeypatch.setattr("tools.brief_publish._remote_by_source_url", lambda *_a, **_k: {
+        url: {
+            "record_id": "news-1",
+            "has_cover": True,
+            "detail_doc_url": "[https://feishu/docx/stale](https://feishu/docx/stale)",
+        },
+    })
+    monkeypatch.setattr("tools.brief_publish._load_entity_index", lambda *_a: {})
+    monkeypatch.setattr("tools.brief_publish._load_event_index", lambda *_a: {})
+    monkeypatch.setattr("tools.brief_publish._monthly_used_commons_titles", lambda *_a: set())
+    monkeypatch.setattr("tools.brief_publish._sync_global_article", lambda *_a, **_k: "global-1")
+    monkeypatch.setattr("tools.brief_publish._ensure_cover", lambda *_a, **_k: {"strategy": "existing"})
+    monkeypatch.setattr("tools.brief_publish._publish_structure_rows", lambda *_a, **_k: {
+        "created_entities": 0, "reused_entities": 0, "created_events": 0, "updated_events": 0,
+        "event_record_ids": [], "entity_record_ids": [],
+    })
+    monkeypatch.setattr("tools.brief_publish._validate_published_day", lambda *_a, **_k: None)
+    monkeypatch.setattr("tools.brief_publish.ensure_daily_gallery_view", lambda *_a: {"view_id": "view", "name": "7/8"})
+
+    def fake_lark(args):
+        calls.append(args)
+        if args[:2] == ["docs", "+update"]:
+            raise RuntimeError("Invalid document_id or document not found")
+        if args[:2] == ["docs", "+create"]:
+            return {"data": {"document": {"url": "https://feishu/docx/newdoc"}}}
+        return {"data": {"record": {"record_id": "news-1"}}}
+
+    monkeypatch.setattr("tools.brief_publish._lark", fake_lark)
+    stats = publish(run)
+    assert stats["created_docs"] == 1
+    assert stats["updated_docs"] == 0
+    assert any(args[:2] == ["docs", "+create"] for args in calls)
+    receipts = [json.loads(line) for line in (run / "publish_receipts.jsonl").read_text().splitlines() if line.strip()]
+    assert receipts[0]["detail_doc_url"] == "https://feishu/docx/newdoc"

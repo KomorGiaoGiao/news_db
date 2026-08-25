@@ -6,23 +6,22 @@ import hashlib
 import os
 import re
 import subprocess
+import time
 import uuid
 from html import escape
 from pathlib import Path
 from typing import Any
 
-from tools.brief_cover import download_resolved_cover
+from tools.brief_cover import CoverDownloadError, download_resolved_cover
 from tools.brief_dedupe import load_cover_actions, load_keep_ids
 from tools.brief_structure import event_fingerprint, event_is_safe_to_auto_merge, normalize_entity_name, structure_event_key
-from tools.common.jsonl import read_jsonl, write_jsonl
+from tools.common.jsonl import append_jsonl, read_jsonl, write_jsonl
 from tools.global_event_index import canonical_article_key, event_index_key, merge_link_ids
 from tools.sync_feishu_detail_docs import _load_detail_briefs, render_single_brief_xml
 
 
 GALLERY_FIELDS = ["标题", "分类", "主题标签", "涉及地区", "要点", "详情文档", "来源名称", "原文URL", "发布日期"]
 GALLERY_COVER_FIELD = "封面"
-# Legacy hard-coded July cover field id; prefer resolve_cover_field_id().
-GALLERY_COVER_FIELD_ID = "fldkYkm543"
 GLOBAL_ARTICLE_INDEX_TABLE_NAME = "资讯索引"
 GLOBAL_EVENT_SOURCE_FIELD = "全局来源资讯"
 GLOBAL_ARTICLE_ANALYTICS_FIELDS = frozenset({
@@ -104,6 +103,13 @@ def publish(
     global_articles = _load_global_article_index(base_token, global_index_table_id)
     date_folder = ensure_daily_detail_folder(database_node_token, daily_date)
     prior = {row["item_id"]: row for row in _read_optional(run_path / "published.jsonl")}
+    for row in _read_optional(run_path / "publish_receipts.jsonl"):
+        prior.setdefault(row["item_id"], row)
+    reconcile_daily_remote_records(
+        run_path, base_token, table_id, cover_field_id, daily_date,
+        expected_urls={canonical_source_url(article["source_url"]) for article in reviewed.values()},
+        date_folder_node_token=str(date_folder["node_token"]),
+    )
     remote = _remote_by_source_url(base_token, table_id, cover_field_id=cover_field_id)
     entity_index = _load_entity_index(base_token, entity_table_id)
     event_index = _load_event_index(base_token, event_table_id)
@@ -115,27 +121,50 @@ def publish(
     }
     created_docs = updated_docs = created_rows = updated_rows = 0
     created_entities = reused_entities = created_events = updated_events = 0
+    coverless_record_ids: set[str] = set()
     for item_id, article in reviewed.items():
         detail = dict(details[item_id])
         detail["source"] = dict(detail["source"])
         detail["source"]["url"] = canonical_source_url(detail["source"]["url"])
         entry = prior.get(item_id, {})
-        doc_url = str(entry.get("detail_doc_url") or "")
+        # A fresh rerun intentionally discards local ledgers.  The monthly
+        # Base row is still the durable URL-idempotency record, so reuse its
+        # existing Docx before considering a new document.
+        doc_url = _detail_doc_url(
+            entry.get("detail_doc_url")
+            or remote.get(canonical_source_url(article["source_url"]), {}).get("detail_doc_url")
+            or ""
+        )
         xml = render_single_brief_xml(detail, fallback_title=detail["title_zh"])
+        doc_updated = False
         if doc_url and refresh_existing_docs:
-            _lark(["docs", "+update", "--as", "user", "--doc", doc_url, "--command", "overwrite", "--content", xml, "--format", "json"])
-            updated_docs += 1
-        elif not doc_url:
+            try:
+                _lark([
+                    "docs", "+update", "--as", "user", "--doc", doc_url,
+                    "--command", "overwrite", "--content", xml, "--format", "json",
+                ])
+                updated_docs += 1
+                doc_updated = True
+            except RuntimeError as exc:
+                # Stale/deleted docs or markdown-tainted IDs should not abort the
+                # day; fall through and create a replacement Docx.
+                if not _is_missing_document_error(exc):
+                    raise
+                doc_url = ""
+        if not doc_url:
             response = _lark([
                 "docs", "+create", "--as", "user",
                 "--parent-token", date_folder["node_token"],
                 "--title", detail["title_zh"],
                 "--content", xml, "--format", "json",
             ])
-            doc_url = str((((response.get("data") or {}).get("document") or {}).get("url") or ""))
+            doc_url = _detail_doc_url((((response.get("data") or {}).get("document") or {}).get("url") or ""))
             if not doc_url:
                 raise RuntimeError(f"Feishu did not return a URL for {item_id}")
             created_docs += 1
+        elif not doc_updated and not refresh_existing_docs:
+            # Keep the existing doc pointer without rewriting body content.
+            pass
         payload = {
             "标题": detail["title_zh"],
             "来源名称": detail["source"]["name"],
@@ -167,6 +196,7 @@ def publish(
         remote[canonical_source_url(article["source_url"])] = {
             "record_id": saved_id,
             "has_cover": bool(remote.get(canonical_source_url(article["source_url"]), {}).get("has_cover")),
+            "detail_doc_url": doc_url,
         }
         global_article_id = _sync_global_article(
             base_token=base_token, table_id=global_index_table_id, indexed=global_articles,
@@ -184,6 +214,10 @@ def publish(
         )
         if isinstance(cover, dict) and cover.get("strategy") == "wikimedia_commons":
             used_commons_titles.add(str(cover.get("title") or ""))
+        if isinstance(cover, dict) and cover.get("strategy") in {
+            "skipped_commons_timeout", "skipped_no_usable_cover", "skipped_cover_error",
+        }:
+            coverless_record_ids.add(saved_id)
         structure_stats = _publish_structure_rows(
             base_token=base_token,
             entity_table_id=entity_table_id,
@@ -200,7 +234,7 @@ def publish(
         reused_entities += structure_stats["reused_entities"]
         created_events += structure_stats["created_events"]
         updated_events += structure_stats["updated_events"]
-        output.append({
+        receipt = {
             "item_id": item_id,
             "source_url": detail["source"]["url"],
             "detail_doc_url": doc_url,
@@ -208,10 +242,14 @@ def publish(
             "cover": cover,
             "event_record_ids": structure_stats["event_record_ids"],
             "entity_record_ids": structure_stats["entity_record_ids"],
-        })
+            "status": "done",
+        }
+        append_jsonl(run_path / "publish_receipts.jsonl", [receipt])
+        output.append(receipt)
     _validate_published_day(
         base_token, table_id, cover_field_id, daily_date,
         expected_urls={canonical_source_url(row["source_url"]) for row in output},
+        allowed_missing_cover_record_ids=coverless_record_ids,
     )
     write_jsonl(run_path / "published.jsonl", output)
     gallery = ensure_daily_gallery_view(base_token, table_id, daily_date)
@@ -275,7 +313,7 @@ def republish_details(run_dir: str | Path, item_ids: list[str]) -> dict[str, int
             detail["source"] = dict(detail["source"])
             detail["source"]["url"] = canonical_source_url(detail["source"]["url"])
             xml = render_single_brief_xml(detail, fallback_title=detail["title_zh"])
-            doc_url = str(entry.get("detail_doc_url") or "")
+            doc_url = _detail_doc_url(entry.get("detail_doc_url") or "")
             if doc_url:
                 try:
                     _lark([
@@ -285,16 +323,21 @@ def republish_details(run_dir: str | Path, item_ids: list[str]) -> dict[str, int
                     updated_docs += 1
                 except RuntimeError as exc:
                     message = str(exc)
-                    if "deleted" not in message.lower() and "no longer be edited" not in message.lower():
+                    if (
+                        "deleted" not in message.lower()
+                        and "no longer be edited" not in message.lower()
+                        and not _is_missing_document_error(exc)
+                    ):
                         raise
-                    # Recreate under the same daily folder when the old page is gone.
+                    # Recreate under the same daily folder when the old page is gone
+                    # or the stored document id is no longer usable.
                     response = _lark([
                         "docs", "+create", "--as", "user",
                         "--parent-token", str(date_folder["node_token"]),
                         "--title", detail["title_zh"],
                         "--content", xml, "--format", "json",
                     ])
-                    doc_url = str((((response.get("data") or {}).get("document") or {}).get("url") or ""))
+                    doc_url = _detail_doc_url((((response.get("data") or {}).get("document") or {}).get("url") or ""))
                     if not doc_url:
                         raise RuntimeError(f"Feishu did not return a URL while recreating {item_id}")
                     created_docs += 1
@@ -305,7 +348,7 @@ def republish_details(run_dir: str | Path, item_ids: list[str]) -> dict[str, int
                     "--title", detail["title_zh"],
                     "--content", xml, "--format", "json",
                 ])
-                doc_url = str((((response.get("data") or {}).get("document") or {}).get("url") or ""))
+                doc_url = _detail_doc_url((((response.get("data") or {}).get("document") or {}).get("url") or ""))
                 if not doc_url:
                     raise RuntimeError(f"Feishu did not return a URL while creating {item_id}")
                 created_docs += 1
@@ -1056,10 +1099,19 @@ def resolve_cover_field_id(base_token: str, table_id: str) -> str:
     for field in _list_fields(base_token, table_id):
         if str(field.get("name") or "") == GALLERY_COVER_FIELD:
             field_id = str(field.get("id") or field.get("field_id") or "").strip()
-            if field_id:
-                return field_id
-    # Fall back to legacy July id only when unresolved.
-    return GALLERY_COVER_FIELD_ID
+            field_type = str(field.get("type") or "").strip().lower()
+            if not field_id:
+                raise RuntimeError(f"cover field {GALLERY_COVER_FIELD!r} on table {table_id} has no field id")
+            if field_type != "attachment":
+                raise RuntimeError(
+                    f"cover field {GALLERY_COVER_FIELD!r} on table {table_id} is type {field_type or '<unknown>'}, "
+                    "expected attachment"
+                )
+            return field_id
+    raise RuntimeError(
+        f"monthly news table {table_id} has no {GALLERY_COVER_FIELD!r} attachment field; "
+        "refusing to use a legacy field id"
+    )
 
 
 def _event_can_link_news_table(base_token: str, event_table_id: str, news_table_id: str) -> bool:
@@ -1243,6 +1295,7 @@ def _remote_by_source_url(
     indexed: dict[str, dict[str, Any]] = {}
     cover_id = cover_field_id or resolve_cover_field_id(base_token, table_id)
     source_field_id = _field_id_by_name(base_token, table_id, "原文URL")
+    detail_field_id = _field_id_by_name(base_token, table_id, "详情文档")
     offset = 0
     while True:
         response = _lark(["base", "+record-list", "--as", "user", "--base-token", base_token, "--table-id", table_id, "--limit", "200", "--offset", str(offset), "--format", "json"])
@@ -1255,15 +1308,25 @@ def _remote_by_source_url(
                 fields = dict(zip(field_ids, row))
                 source_value = fields.get(source_field_id) if source_field_id else fields.get("fldr8sT8NY")
                 cover_value = fields.get(cover_id)
+                detail_value = fields.get(detail_field_id)
                 record_id = str(record_ids[index] if index < len(record_ids) else "")
             else:
                 fields = row.get("fields") or {}
                 source_value = fields.get("原文URL")
                 cover_value = fields.get(GALLERY_COVER_FIELD) or fields.get(cover_id)
+                detail_value = fields.get("详情文档") or fields.get(detail_field_id)
                 record_id = str(row.get("record_id") or row.get("_record_id") or "")
             source = canonical_source_url(str(source_value or ""))
             if source and record_id:
-                indexed[source] = {"record_id": record_id, "has_cover": bool(cover_value)}
+                covers = _cover_attachment_rows(cover_value)
+                indexed[source] = {
+                    "record_id": record_id,
+                    # Only a single attachment counts as a finished cover. Multiples
+                    # must re-enter replace so stale appends can be cleared.
+                    "has_cover": len(covers) == 1,
+                    "cover_count": len(covers),
+                    "detail_doc_url": _detail_doc_url(detail_value),
+                }
         if not data.get("has_more"):
             break
         if not rows:
@@ -1272,12 +1335,57 @@ def _remote_by_source_url(
     return indexed
 
 
+def _detail_doc_url(value: Any) -> str:
+    """Extract a reusable Docx URL from Base's URL/link cell variants.
+
+    Feishu Base often returns URL cells as markdown links like
+    ``[https://.../docx/xxx](https://.../docx/xxx)``.  Docs APIs only accept a
+    bare URL or document token, so callers must normalize first.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        md = re.search(r"\]\((https?://[^)\s]+)\)", text)
+        if md:
+            return md.group(1).strip()
+        md_title = re.search(r"\[(https?://[^\]\s]+)\]\(", text)
+        if md_title:
+            return md_title.group(1).strip()
+        bare = re.search(r"(https?://[^\s\]\)]+/docx/[A-Za-z0-9]+)", text)
+        if bare:
+            return bare.group(1).strip()
+        if text.startswith("http://") or text.startswith("https://"):
+            trail = ")]}>" + '"' + "'"
+            return text.split()[0].strip().rstrip(trail)
+        return text
+    if isinstance(value, dict):
+        for key in ("url", "link", "text"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return _detail_doc_url(candidate)
+        return ""
+    if isinstance(value, list):
+        for item in value:
+            url = _detail_doc_url(item)
+            if url:
+                return url
+    return ""
+
+
+def _is_missing_document_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "invalid document_id" in message or "document not found" in message
+
+
 def _ensure_cover(
     run_path: Path, item_id: str, record_id: str, source_url: str, category: str, region_tags: list[str],
     content_anchors: list[str], prior_cover: Any, has_remote_cover: bool, base_token: str, table_id: str, used_commons_titles: set[str],
     *, force_regenerate: bool = False, cover_field_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Upload a cover unless a non-forced existing cover already wins."""
+    cached_error: Exception | None = None
+    field_id = cover_field_id or "<unresolved>"
     if not force_regenerate:
         if has_remote_cover:
             return prior_cover if isinstance(prior_cover, dict) else {"strategy": "existing"}
@@ -1296,57 +1404,165 @@ def _ensure_cover(
                 _replace_cover_attachment(
                     base_token, table_id, record_id,
                     cover_field_id or resolve_cover_field_id(base_token, table_id), cached,
-                    existing_attachments=[],
+                    existing_attachments=None,
                 )
                 return prior_cover if isinstance(prior_cover, dict) else {"strategy": "cached"}
-            except RuntimeError:
+            except (OSError, RuntimeError) as exc:
                 # A stale local image must not prevent the deterministic
                 # source/Commons resolver below from trying a fresh asset.
-                pass
+                cached_error = exc
     try:
+        field_id = cover_field_id or resolve_cover_field_id(base_token, table_id)
         asset, image = download_resolved_cover(
             source_url, category, run_path / "covers" / item_id,
             content_anchors=content_anchors, region_tags=region_tags, excluded_titles=used_commons_titles,
             skip_original=force_regenerate,
         )
-        field_id = cover_field_id or resolve_cover_field_id(base_token, table_id)
-        existing = _record_cover_attachments(base_token, table_id, record_id, field_id) if force_regenerate else []
+        # Always let _replace_cover_attachment re-read the remote cell so stale
+        # covers are cleaned even when callers thought the field was empty.
         _replace_cover_attachment(
             base_token, table_id, record_id, field_id, image,
-            existing_attachments=existing,
+            existing_attachments=None,
         )
-    except (OSError, ValueError, RuntimeError):
-        return {"strategy": "failed"}
+    except (OSError, ValueError, RuntimeError) as exc:
+        if isinstance(exc, CoverDownloadError) and str(exc).startswith("Wikimedia Commons cover resolution exceeded "):
+            strategy, reason = "skipped_commons_timeout", str(exc)
+        elif isinstance(exc, ValueError) and str(exc) == "no usable original or Wikimedia Commons cover":
+            strategy, reason = "skipped_no_usable_cover", str(exc)
+        else:
+            # One image timeout/upload glitch must not abort the whole day.  Publish
+            # keeps the Docx/Base row and records a cover skip for later repair.
+            strategy = "skipped_cover_error"
+            reason = (
+                f"cover upload failed: item_id={item_id} source_url={source_url} "
+                f"table_id={table_id} cover_field_id={cover_field_id or field_id}: {exc}"
+            )
+            if cached_error is not None:
+                reason += f"; cached cover attempt also failed: {cached_error}"
+            reason = reason[:800]
+        # Soft-skip must not leave a stale remote cover behind: validation treats a
+        # leftover attachment as real content and can fail the day on hash collisions.
+        try:
+            field_id = cover_field_id or resolve_cover_field_id(base_token, table_id)
+            live = _record_cover_attachments(base_token, table_id, record_id, field_id)
+            tokens = _cover_attachment_tokens(live)
+            if tokens:
+                _remove_cover_tokens(base_token, table_id, record_id, field_id, tokens)
+        except (OSError, RuntimeError) as clear_exc:
+            reason = f"{reason}; failed to clear stale cover: {clear_exc}"[:800]
+        return {"strategy": strategy, "reason": reason}
     return asset.ledger()
+
+
+def _cover_attachment_rows(value: Any) -> list[dict[str, Any]]:
+    """Normalize attachment cell values into dict rows with file tokens."""
+    if not isinstance(value, list):
+        return []
+    return [row for row in value if isinstance(row, dict) and row.get("file_token")]
+
+
+def _cover_attachment_tokens(rows: list[dict[str, Any]] | None) -> list[str]:
+    return [
+        str(row.get("file_token") or "")
+        for row in (rows or [])
+        if isinstance(row, dict) and row.get("file_token")
+    ]
+
+
+def _remove_cover_tokens(
+    base_token: str, table_id: str, record_id: str, cover_field_id: str, tokens: list[str] | set[str],
+) -> None:
+    removable = sorted({token for token in tokens if token})
+    if not removable:
+        return
+    _lark([
+        "base", "+record-remove-attachment", "--as", "user", "--base-token", base_token,
+        "--table-id", table_id, "--record-id", record_id, "--field-id", cover_field_id,
+        *sum((["--file-token", token] for token in removable), []), "--yes",
+    ])
+
+
+def _wait_cover_attachments(
+    base_token: str, table_id: str, record_id: str, cover_field_id: str,
+    *, predicate, attempts: int = 6, sleep_s: float = 0.5,
+) -> list[dict[str, Any]]:
+    """Poll attachment cell until predicate matches or attempts are exhausted."""
+    last: list[dict[str, Any]] = []
+    for attempt in range(attempts):
+        last = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
+        if predicate(last):
+            return last
+        if attempt + 1 < attempts:
+            time.sleep(sleep_s)
+    return last
 
 
 def _replace_cover_attachment(
     base_token: str, table_id: str, record_id: str, cover_field_id: str, image: Path,
-    *, existing_attachments: list[dict[str, Any]],
+    *, existing_attachments: list[dict[str, Any]] | None = None,
+    poll_attempts: int = 6, poll_sleep_s: float = 0.5,
 ) -> None:
-    """Upload one cover, remove superseded tokens, and prove exactly one remains."""
+    """Clear the cover cell, upload one image, and prove exactly one remains.
+
+    Feishu attachment upload is append-only. Publish used to upload first and then
+    delete old tokens, but eventual consistency often left count=2 on the next
+    read. Clearing first, then uploading, plus short poll/retry after delete is
+    the durable path observed against live Base records.
+    """
+    live_before = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
+    stale_tokens = set(_cover_attachment_tokens(live_before)) | set(
+        _cover_attachment_tokens(list(existing_attachments or []))
+    )
+    if stale_tokens:
+        _remove_cover_tokens(base_token, table_id, record_id, cover_field_id, stale_tokens)
+        cleared = _wait_cover_attachments(
+            base_token, table_id, record_id, cover_field_id,
+            predicate=lambda rows: not _cover_attachment_tokens(rows),
+            attempts=poll_attempts, sleep_s=poll_sleep_s,
+        )
+        remaining = _cover_attachment_tokens(cleared)
+        if remaining:
+            _remove_cover_tokens(base_token, table_id, record_id, cover_field_id, remaining)
+            cleared = _wait_cover_attachments(
+                base_token, table_id, record_id, cover_field_id,
+                predicate=lambda rows: not _cover_attachment_tokens(rows),
+                attempts=poll_attempts, sleep_s=poll_sleep_s,
+            )
+            remaining = _cover_attachment_tokens(cleared)
+            if remaining:
+                raise RuntimeError(
+                    f"could not clear cover attachments before upload: record={record_id} count={len(remaining)}"
+                )
+
     _lark([
         "base", "+record-upload-attachment", "--as", "user", "--base-token", base_token,
         "--table-id", table_id, "--record-id", record_id, "--field-id", cover_field_id,
         "--file", os.path.relpath(image, Path.cwd()),
     ])
-    visible = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
-    old_tokens = {
-        str(row.get("file_token") or "") for row in existing_attachments if isinstance(row, dict)
-    }
-    visible_tokens = {
-        str(row.get("file_token") or "") for row in visible if isinstance(row, dict)
-    }
-    removable = sorted(token for token in old_tokens & visible_tokens if token)
-    if removable:
-        _lark([
-            "base", "+record-remove-attachment", "--as", "user", "--base-token", base_token,
-            "--table-id", table_id, "--record-id", record_id, "--field-id", cover_field_id,
-            *sum((["--file-token", token] for token in removable), []), "--yes",
-        ])
-    final = _record_cover_attachments(base_token, table_id, record_id, cover_field_id)
-    if len(final) != 1:
-        raise RuntimeError(f"cover replacement left {len(final)} attachments for record {record_id}")
+    final = _wait_cover_attachments(
+        base_token, table_id, record_id, cover_field_id,
+        predicate=lambda rows: len(_cover_attachment_tokens(rows)) == 1,
+        attempts=poll_attempts, sleep_s=poll_sleep_s,
+    )
+    tokens = _cover_attachment_tokens(final)
+    if len(tokens) > 1:
+        keep = tokens[-1]
+        _remove_cover_tokens(
+            base_token, table_id, record_id, cover_field_id,
+            [token for token in tokens if token != keep],
+        )
+        final = _wait_cover_attachments(
+            base_token, table_id, record_id, cover_field_id,
+            predicate=lambda rows: len(_cover_attachment_tokens(rows)) == 1,
+            attempts=poll_attempts, sleep_s=poll_sleep_s,
+        )
+        tokens = _cover_attachment_tokens(final)
+    if not tokens:
+        raise RuntimeError(f"missing cover attachment after upload: record={record_id}")
+    if len(tokens) > 1:
+        raise RuntimeError(
+            f"multiple cover attachments after replacement: record={record_id} count={len(tokens)}"
+        )
 
 
 def _record_cover_attachments(
@@ -1382,6 +1598,7 @@ def _daily_remote_records(
     record_ids = data.get("record_id_list") or []
     field_ids = data.get("field_id_list") or []
     source_field_id = _field_id_by_name(base_token, table_id, "原文URL")
+    detail_field_id = _field_id_by_name(base_token, table_id, "详情文档")
     decoded = []
     for index, row in enumerate(rows):
         if isinstance(row, list):
@@ -1389,13 +1606,87 @@ def _daily_remote_records(
             record_id = str(record_ids[index] if index < len(record_ids) else "")
             source = fields.get(source_field_id) or fields.get("原文URL")
             cover = fields.get(cover_field_id) or fields.get(GALLERY_COVER_FIELD) or []
+            detail_doc = fields.get(detail_field_id) or fields.get("详情文档")
         else:
             fields = row.get("fields") or {}
             record_id = str(row.get("record_id") or row.get("_record_id") or "")
             source = fields.get("原文URL") or fields.get(source_field_id)
             cover = fields.get(GALLERY_COVER_FIELD) or fields.get(cover_field_id) or []
-        decoded.append({"record_id": record_id, "url": canonical_source_url(str(source or "")), "cover": cover})
+            detail_doc = fields.get("详情文档") or fields.get(detail_field_id)
+        decoded.append({
+            "record_id": record_id,
+            "url": canonical_source_url(str(source or "")),
+            "cover": cover,
+            "detail_doc_url": _detail_doc_url(detail_doc),
+        })
     return decoded
+
+
+def reconcile_daily_remote_records(
+    run_path: Path, base_token: str, table_id: str, cover_field_id: str, daily_date: str,
+    *, expected_urls: set[str], date_folder_node_token: str | None = None,
+) -> dict[str, int | str]:
+    """Remove same-day remote rows outside the current publish queue.
+
+    The snapshot is written before any deletion and updated after each delete,
+    so an interrupted reconciliation remains auditable and resumable.
+    """
+    rows = _daily_remote_records(base_token, table_id, cover_field_id, daily_date)
+    stale = [row for row in rows if row.get("url") and row["url"] not in expected_urls]
+    stale_doc_nodes: dict[str, dict[str, Any]] = {}
+    wiki_space_id = ""
+    if date_folder_node_token:
+        wiki_space_id = _wiki_space_id(date_folder_node_token)
+        stale_doc_nodes = {
+            str(node.get("obj_token") or ""): node
+            for node in _list_wiki_children(wiki_space_id, date_folder_node_token)
+            if str(node.get("obj_type") or "") == "docx"
+        }
+        for row in stale:
+            document_token = _detail_doc_token(str(row.get("detail_doc_url") or ""))
+            node = stale_doc_nodes.get(document_token)
+            if node:
+                row["detail_doc_node_token"] = str(node.get("node_token") or "")
+    snapshot_path = run_path / "publish_reconciliation.json"
+    snapshot: dict[str, Any] = {
+        "date": daily_date,
+        "table_id": table_id,
+        "expected_urls": sorted(expected_urls),
+        "stale_records": stale,
+        "deleted_record_ids": [],
+        "deleted_detail_doc_node_tokens": [],
+        "status": "planned",
+    }
+    snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        for row in stale:
+            detail_doc_node_token = str(row.get("detail_doc_node_token") or "")
+            if detail_doc_node_token:
+                _lark([
+                    "wiki", "+node-delete", "--as", "user", "--space-id", wiki_space_id,
+                    "--node-token", detail_doc_node_token, "--obj-type", "wiki", "--yes", "--format", "json",
+                ])
+                snapshot["deleted_detail_doc_node_tokens"].append(detail_doc_node_token)
+                snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _lark([
+                "base", "+record-delete", "--as", "user", "--base-token", base_token,
+                "--table-id", table_id, "--record-id", str(row["record_id"]), "--yes", "--format", "json",
+            ])
+            snapshot["deleted_record_ids"].append(str(row["record_id"]))
+            snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        snapshot["status"] = "failed"
+        snapshot["error"] = str(exc)
+        snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        raise
+    snapshot["status"] = "completed"
+    snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"date": daily_date, "stale": len(stale), "deleted": len(snapshot["deleted_record_ids"])}
+
+
+def _detail_doc_token(value: str) -> str:
+    match = re.search(r"/docx/([A-Za-z0-9]+)", _detail_doc_url(value))
+    return match.group(1) if match else ""
 
 
 def _attachment_sha256(
@@ -1420,10 +1711,11 @@ def _attachment_sha256(
 
 def _validate_published_day(
     base_token: str, table_id: str, cover_field_id: str, daily_date: str,
-    *, expected_urls: set[str],
+    *, expected_urls: set[str], allowed_missing_cover_record_ids: set[str] | None = None,
 ) -> None:
     """Fail publish unless the live daily gallery exactly matches its canonical queue."""
     rows = _daily_remote_records(base_token, table_id, cover_field_id, daily_date)
+    allowed_missing_cover_record_ids = allowed_missing_cover_record_ids or set()
     errors = []
     actual_urls = {row["url"] for row in rows if row.get("url")}
     unexpected = sorted(actual_urls - expected_urls)
@@ -1436,7 +1728,11 @@ def _validate_published_day(
     for row in rows:
         covers = [cover for cover in (row.get("cover") or []) if isinstance(cover, dict)]
         if len(covers) != 1:
-            errors.append(f"multiple cover attachments: record={row['record_id']} count={len(covers)}")
+            if not covers:
+                if row["record_id"] not in allowed_missing_cover_record_ids:
+                    errors.append(f"missing cover attachment: record={row['record_id']} count=0")
+            else:
+                errors.append(f"multiple cover attachments: record={row['record_id']} count={len(covers)}")
             continue
         token = str(covers[0].get("file_token") or "")
         if not token:

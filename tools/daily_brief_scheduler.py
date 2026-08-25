@@ -24,7 +24,7 @@ from typing import Any, Iterable
 
 
 STAGES = ("discovery", "fetch", "review", "writing", "dedupe", "structure", "publish")
-RERUNNABLE_STAGES = STAGES[3:]
+RERUNNABLE_STAGES = STAGES[2:]
 SYSTEM_ERROR_PATTERNS = (
     "429", "rate limit", "quota", "credit", "billing", "too many requests",
     "temporarily unavailable", "service unavailable", "connection reset",
@@ -126,11 +126,12 @@ def enqueue(conn: sqlite3.Connection, dates: Iterable[str], *, model: str, searc
                 (date, model, search_workers, search_rounds, now, now),
             )
             added += 1
-        elif reset_failed and row["status"] == "failed":
+        elif reset_failed and row["status"] in {"failed", "queued", "retry_wait"}:
             conn.execute(
                 """UPDATE daily_jobs SET status='queued', attempts=0, available_at=0, child_pid=NULL,
-                   claimed_by=NULL, last_error=NULL, completed_at=NULL, updated_at=? WHERE date=?""",
-                (now, date),
+                   claimed_by=NULL, last_error=NULL, completed_at=NULL, model=?, search_workers=?,
+                   search_rounds=?, rerun_stage=NULL, rerun_token=NULL, updated_at=? WHERE date=?""",
+                (model, search_workers, search_rounds, now, date),
             )
             added += 1
     return added
@@ -340,14 +341,23 @@ def reclaim_orphaned_live_jobs(conn: sqlite3.Connection, paths: SchedulerPaths) 
             _log(f"[orphan-requeue] date={row['date']} stages={fingerprint}")
 
 
-def claim_one(conn: sqlite3.Connection, worker_id: str) -> dict[str, Any] | None:
+def claim_one(
+    conn: sqlite3.Connection, worker_id: str, *, allowed_dates: set[str] | None = None,
+) -> dict[str, Any] | None:
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        filters = "status IN ('queued', 'retry_wait') AND available_at <= ?"
+        params: list[Any] = [now]
+        if allowed_dates is not None:
+            if not allowed_dates:
+                conn.execute("COMMIT")
+                return None
+            filters += f" AND date IN ({','.join('?' for _ in allowed_dates)})"
+            params.extend(sorted(allowed_dates))
         row = conn.execute(
-            """SELECT * FROM daily_jobs WHERE status IN ('queued', 'retry_wait') AND available_at <= ?
-               ORDER BY created_at, date LIMIT 1""",
-            (now,),
+            f"SELECT * FROM daily_jobs WHERE {filters} ORDER BY created_at, date LIMIT 1",
+            params,
         ).fetchone()
         if row is None:
             conn.execute("COMMIT")
@@ -488,6 +498,19 @@ def start_job(conn: sqlite3.Connection, paths: SchedulerPaths, job: dict[str, An
     rerun_token = str(job.get("rerun_token") or "") or None
     if rerun_stage:
         command.extend(["--rerun-stage", rerun_stage, "--rerun-token", rerun_token or ""])
+    discovery_model = (os.environ.get("FOI_DISCOVERY_MODEL") or "").strip()
+    if discovery_model and not rerun_stage:
+        command.extend(["--discovery-model", discovery_model])
+        discovery_profile = (os.environ.get("FOI_DISCOVERY_PROFILE") or "yuren").strip()
+        if discovery_profile:
+            command.extend(["--discovery-profile", discovery_profile])
+        downstream_profile = (
+            os.environ.get("FOI_DOWNSTREAM_PROFILE")
+            or os.environ.get("FOI_CODEX_PROFILE")
+            or ""
+        ).strip()
+        if downstream_profile:
+            command.extend(["--downstream-profile", downstream_profile])
     if args.dry_run:
         dry_state_payload: dict[str, Any] = {
             "date": date, "stages": {stage: True for stage in STAGES},
@@ -633,13 +656,21 @@ def scheduler(paths: SchedulerPaths, args: argparse.Namespace) -> int:
             running = next_running
 
             while len(running) < args.max_dates:
-                claimed = claim_one(conn, worker_id)
+                claimed = claim_one(conn, worker_id, allowed_dates=args.only_dates)
                 if claimed is None:
                     break
                 running.append(start_job(conn, paths, claimed, args))
 
             summary = job_summary(conn)["counts"]
-            runnable = summary.get("queued", 0) + summary.get("retry_wait", 0)
+            if args.only_dates:
+                placeholders = ",".join("?" for _ in args.only_dates)
+                runnable = conn.execute(
+                    f"SELECT COUNT(*) FROM daily_jobs WHERE status IN ('queued', 'retry_wait') "
+                    f"AND date IN ({placeholders})",
+                    sorted(args.only_dates),
+                ).fetchone()[0]
+            else:
+                runnable = summary.get("queued", 0) + summary.get("retry_wait", 0)
             if not running and runnable == 0:
                 _log(f"[scheduler] no runnable dates remain counts={summary}")
                 return 0 if not summary.get("failed", 0) else 1
@@ -682,6 +713,10 @@ def build_parser() -> argparse.ArgumentParser:
     enqueue_parser.add_argument("--reset-failed", action="store_true")
     run_parser = commands.add_parser("run", help="Run queued dates concurrently until no runnable date remains")
     run_parser.add_argument("--date", action="append", default=[], help="Optionally enqueue dates before starting")
+    run_parser.add_argument(
+        "--only-date", action="append", default=[],
+        help="Claim only these dates from the shared queue; leave all other jobs untouched",
+    )
     run_parser.add_argument(
         "--fresh-date", action="append", default=[],
         help="Explicitly discard one queued date's local run artifacts once, then rerun it from discovery",
@@ -756,6 +791,9 @@ def main() -> int:
             )
     finally:
         conn.close()
+
+    # Empty --only-date must mean unrestricted; empty set would claim nothing forever.
+    args.only_dates = {validate_date(value) for value in args.only_date} if args.only_date else None
 
     if args.detach_session:
         try:
